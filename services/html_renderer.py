@@ -179,11 +179,13 @@ class HtmlRenderer:
         pairs: list[tuple[str, str]],
         *,
         credit_text: str = "歌词和翻译来自 Moesekai，歌词翻译：雪莹ちゃん",
+        options_count: int = 10,
     ) -> dict[str, Any]:
         return {
             "theme": PJSK_THEME,
             "pairs": [{"jp": jp, "zh": zh} for jp, zh in pairs],
             "credit_text": credit_text,
+            "options_count": max(1, int(options_count)),
         }
 
     @staticmethod

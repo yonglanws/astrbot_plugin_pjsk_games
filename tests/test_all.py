@@ -659,3 +659,134 @@ async def test_session_lock_registry_no_evict_while_held():
     assert reg.get("hot") is lk
     lk.release()
     reg.release_ref("hot", lk)
+
+
+def test_lyrics_junk_filter_attribution_and_dynamic_options_count():
+    from astrbot_plugin_pjsk_games.services.html_renderer import HtmlRenderer
+    from astrbot_plugin_pjsk_games.services.lyrics_service import (
+        MOESEKAI_ATTRIBUTION_TEXT,
+        build_moesekai_attribution,
+        parse_moesekai_lyrics_doc,
+        select_snippet_pairs,
+    )
+
+    assert build_moesekai_attribution("") == MOESEKAI_ATTRIBUTION_TEXT
+    assert build_moesekai_attribution("雪莹ちゃん") == MOESEKAI_ATTRIBUTION_TEXT
+    assert build_moesekai_attribution("忻羽") == "歌词和翻译来自 Moesekai，歌词翻译：忻羽"
+
+    doc = {
+        "version": 3,
+        "renditions": [
+            {
+                "key": "sekai",
+                "kind": "sekai",
+                "translationCredits": {"translation": "雪莹ちゃん"},
+                "game": {
+                    "lines": [
+                        {"id": "0", "japanese": "XXXXXXXXX", "zh-CN": ""},
+                        {"id": "1", "japanese": "(laaa... laaa...)", "zh-CN": ""},
+                        {"id": "2", "japanese": "形のない気持ち忘れないように", "zh-CN": "为了不遗忘无形的心意"},
+                        {"id": "3", "japanese": "夜空に描いた夢の欠片", "zh-CN": "在夜空中描绘的梦想碎片"},
+                    ]
+                },
+            }
+        ],
+    }
+    pairs, _ = parse_moesekai_lyrics_doc(doc)
+    assert all(jp != "XXXXXXXXX" for jp, _ in pairs)
+    snip = select_snippet_pairs(pairs, count=2)
+    assert len(snip) == 2 and all(zh for _, zh in snip)
+
+    hr = HtmlRenderer(PLUGIN_DIR / "templates")
+    html = hr.render_html(
+        "lyrics_card.html",
+        hr.build_lyrics_data(snip, credit_text=MOESEKAI_ATTRIBUTION_TEXT, options_count=12),
+    )
+    assert "<code>1-12</code>" in html
+    assert "<code>1-10</code>" not in html
+
+
+@pytest.mark.asyncio
+async def test_waiters_bonus_notice_and_character_1char_no_burn(tmp_path: Path, monkeypatch):
+    from astrbot_plugin_pjsk_games import main as pjsk_main
+
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    plugin = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp"})
+    plugin._characters_by_id = {
+        1: {"id": 1, "fullName": "星乃一歌", "fullNameChinese": "星乃一歌"},
+        2: {"id": 2, "fullName": "花里みのり", "fullNameChinese": "花里实乃理"},
+    }
+    plugin._char_answer_to_id = {"一": 1, "一歌": 1, "星乃一歌": 1, "实乃理": 2, "花里实乃理": 2}
+
+    sent_texts: list[str] = []
+    kept_timeouts: list[int] = []
+
+    class _Ev:
+        def __init__(self, msg: str, uid: str, name: str):
+            self.message_str = msg
+            self._uid = uid
+            self._name = name
+            self.unified_msg_origin = "aiocqhttp:GroupMessage:123"
+        def get_sender_id(self): return self._uid
+        def get_sender_name(self): return self._name
+        def get_platform_name(self): return "aiocqhttp"
+        def get_group_id(self): return "123"
+        def plain_result(self, text): return text
+        async def send(self, res): sent_texts.append(str(res))
+
+    answers = [_Ev("一", "u1", "路人"), _Ev("实乃理", "u2", "小明")]
+
+    def _fake_waiter(timeout=30, **kwargs):
+        def deco(func):
+            async def wrapper(ev, session_filter=None, **kw):
+                class _Ctrl:
+                    def keep(self, timeout=0): kept_timeouts.append(timeout)
+                    def stop(self): pass
+                ctrl = _Ctrl()
+                for a in answers:
+                    await func(ctrl, a)
+            return wrapper
+        return deco
+
+    monkeypatch.setattr(pjsk_main, "session_waiter", _fake_waiter)
+    try:
+        res_c = await plugin._wait_character_round(
+            _Ev("", "starter", "发起"),
+            "aiocqhttp:GroupMessage:123",
+            "starter",
+            target_cid=2,
+            timeout=30,
+            max_total=5,
+            bonus_sec=1,
+            end_after_bonus=True,
+            auto_mode=False,
+            score_val=1,
+        )
+        # 1-char wrong alias must NOT burn u1's record
+        assert [r["user_id"] for r in res_c["records"]] == ["u2"]
+        assert kept_timeouts == [2]
+        assert any("小明" in t and "秒内仍可作答" in t for t in sent_texts)
+
+        sent_texts.clear()
+        kept_timeouts.clear()
+        answers[:] = [_Ev("1", "u3", "小红")]
+        res_o = await plugin._wait_options_round(
+            _Ev("", "starter", "发起"),
+            "aiocqhttp:GroupMessage:123",
+            "starter",
+            game="song",
+            options=[{"id": 10, "title": "Tell Your World", "cn": "传达你的世界"}],
+            ans_idx=1,
+            timeout=30,
+            per_user_max=2,
+            max_total=5,
+            bonus_sec=1,
+            end_after_bonus=True,
+            auto_mode=False,
+            score_val=1,
+        )
+        assert [w["user_id"] for w in res_o["winners"]] == ["u3"]
+        assert kept_timeouts == [2]
+        assert any("小红" in t and "秒内仍可作答" in t for t in sent_texts)
+    finally:
+        await plugin.terminate()

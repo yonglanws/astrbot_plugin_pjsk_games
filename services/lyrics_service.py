@@ -29,6 +29,15 @@ DEFAULT_MOESEKAI_LYRICS_BASE_URL = "https://translation.exmeaning.com/files/tran
 MOESEKAI_ATTRIBUTION_TEXT = "歌词和翻译来自 Moesekai，歌词翻译：雪莹ちゃん"
 _PLAYABLE_STATES = frozenset({"complete", "game_only"})
 _RENDITION_PRIORITY = ("sekai", "vocaloid", "original", "alternate")
+_PLACEHOLDER_LINE_RE = re.compile(r"^[xX×＊*?？…·.\-_=~～/\\|!！\s]+$")
+_PAREN_VOCALIZE_RE = re.compile(r"^\s*[\(\[（【][a-zA-Z\s.,…·\-~～!！?？]+[\)\]）】]\s*$")
+
+
+def build_moesekai_attribution(translator: str = "") -> str:
+    cred = str(translator or "").strip()
+    if cred and cred != "雪莹ちゃん":
+        return f"歌词和翻译来自 Moesekai，歌词翻译：{cred}"
+    return MOESEKAI_ATTRIBUTION_TEXT
 
 _TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _META_TAG_RE = re.compile(r"^\s*\[(ti|ar|al|by|offset|re|ve|length):", re.IGNORECASE)
@@ -63,6 +72,8 @@ def _clean_lyric_text(text: Any) -> str:
 
 def _is_metadata_or_credit(text: str, title_norms: set[str]) -> bool:
     if not text:
+        return True
+    if _PLACEHOLDER_LINE_RE.match(text):
         return True
     if _CREDIT_LINE_RE.match(text):
         return True
@@ -301,6 +312,8 @@ def _pair_quality(pair: tuple[str, str], title_norms: set[str]) -> float:
         score -= 1.5
     if zh and len(normalize_text(zh)) >= 3:
         score += 1.0
+    elif not zh and (_PAREN_VOCALIZE_RE.match(jp) or not (_KANA_RE.search(jp) or _HAN_RE.search(jp))):
+        score -= 3.5
     joined = normalize_text(jp) + normalize_text(zh)
     if any(len(t) >= 3 and t in joined for t in title_norms):
         score -= 2.5

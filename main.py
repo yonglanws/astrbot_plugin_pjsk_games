@@ -108,6 +108,7 @@ from .services.lyrics_service import (
     DEFAULT_MOESEKAI_LYRICS_BASE_URL,
     MOESEKAI_ATTRIBUTION_TEXT,
     LyricsService,
+    build_moesekai_attribution,
     format_snippet_text,
     select_snippet_pairs,
 )
@@ -754,7 +755,7 @@ class PjskGamesPlugin(Star):
             at_hint = "（群聊需 @机器人 作答）" if is_official_event(event) and get_group_id(event) else ""
             intro = (
                 f"🎵 PJSK 猜歌 [{mode_label} · {score_val}分] · {SERVER_LABELS[srv]}{fb_tip}\n"
-                f"限时 {timeout} 秒，每人最多猜 {per_user_max} 次；可发送编号 1-12 或直接发歌名{at_hint}"
+                f"限时 {timeout} 秒，每人最多猜 {per_user_max} 次；可发送编号 1-{len(options)} 或直接发歌名{at_hint}"
             )
             if not options_path:
                 opt_lines = [f"{i}. {o.get('cn') or o.get('title')}" for i, o in enumerate(options, 1)]
@@ -1143,6 +1144,7 @@ class PjskGamesPlugin(Star):
             target: Optional[dict[str, Any]] = None
             snippet: list[tuple[str, str]] = []
             lyric_source = "moesekai"
+            lyric_translator = ""
             use_moe = cfg_bool(self.config, "moesekai_lyrics_enabled", True)
             tried: set[int] = set()
             for _ in range(5):
@@ -1151,7 +1153,7 @@ class PjskGamesPlugin(Star):
                     break
                 cand = self._pick_avoiding_recent(sid, "lyrics", cands)
                 tried.add(int(cand["id"]))
-                pairs, src, _ = await self.lyrics.fetch_pairs_with_source(
+                pairs, src, cred = await self.lyrics.fetch_pairs_with_source(
                     int(cand["id"]),
                     song_title=str(cand.get("title") or ""),
                     song_cn=str(cand.get("cn") or ""),
@@ -1166,10 +1168,15 @@ class PjskGamesPlugin(Star):
                     )
                     target = cand
                     lyric_source = src
+                    lyric_translator = cred
                     break
             if target is None or not snippet:
                 return {"ok": False, "reason": "歌词加载失败，请稍后重试"}
-            credit_text = MOESEKAI_ATTRIBUTION_TEXT if lyric_source == "moesekai" else "歌词来源：本地备用歌词库"
+            credit_text = (
+                build_moesekai_attribution(lyric_translator)
+                if lyric_source == "moesekai"
+                else "歌词来源：本地备用歌词库"
+            )
 
             distractor_pool = [s for s in all_songs if int(s["id"]) != int(target["id"])]
             options = [target] + random.sample(distractor_pool, min(9, len(distractor_pool)))
@@ -1205,7 +1212,11 @@ class PjskGamesPlugin(Star):
             if display_mode == "image":
                 lyrics_img = await self._try_t2i(
                     "lyrics_card.html",
-                    self.html_renderer.build_lyrics_data(snippet, credit_text=credit_text),
+                    self.html_renderer.build_lyrics_data(
+                        snippet,
+                        credit_text=credit_text,
+                        options_count=len(options),
+                    ),
                     viewport_width=860,
                     umo=sid,
                 )
@@ -1225,7 +1236,9 @@ class PjskGamesPlugin(Star):
             if display_mode == "text" or lyrics_img is None:
                 intro = f"{intro}\n\n{format_snippet_text(snippet, credit_text=credit_text)}"
             else:
-                await send_result_safe(event, event.image_result(str(lyrics_img)))
+                sent_lyrics = await send_result_safe(event, event.image_result(str(lyrics_img)))
+                if not sent_lyrics:
+                    intro = f"{intro}\n\n{format_snippet_text(snippet, credit_text=credit_text)}"
             if not options_path:
                 opt_lines = [f"{i}. {o.get('cn') or o.get('title')}" for i, o in enumerate(options, 1)]
                 intro += "\n\n" + "\n".join(opt_lines)
@@ -1714,6 +1727,8 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_end_bonus()))
+                        if not official:
+                            await send_result_safe(ev, ev.plain_result(f"🎉 {uname} 答对了！其他玩家 {bonus_sec} 秒内仍可作答！"))
                     elif bonus_sec == 0:
                         controller.stop()
                 return
@@ -1823,6 +1838,10 @@ class PjskGamesPlugin(Star):
             if first_win_time is not None and (time.monotonic() - first_win_time) > bonus_sec:
                 return
 
+            if cid != target_cid and len(norm) < 2:
+                # 单字符别名（如 "一" / "花"）误撞闲聊时不计入个人或全局尝试次数
+                return
+
             uname = self._display_sender_name(ev)
             user_names[key] = uname
             used = user_guess_counts.get(key, 0)
@@ -1850,17 +1869,19 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_end_bonus()))
+                        if not official:
+                            await send_result_safe(ev, ev.plain_result(f"🎉 {uname} 答对了！其他玩家 {bonus_sec} 秒内仍可作答！"))
                     elif bonus_sec == 0:
                         controller.stop()
                 return
 
-            # 单字符别名（如 "一" / "花"）误撞闲聊时不烧掉全局次数，且每人每局只扣一次全局尝试
+            # 每人每局只扣一次全局尝试
             guessed_info = self._characters_by_id.get(cid, {})
             guessed_label = str(guessed_info.get("fullNameChinese") or guessed_info.get("fullName") or cleaned)
-            if want_wrong_fb and first_win_time is None and len(norm) >= 2:
+            if want_wrong_fb and first_win_time is None:
                 rem = max(0, per_user_cap - user_guess_counts[key])
                 await send_result_safe(ev, ev.plain_result(f"❌ 不是「{guessed_label}」哦（剩余 {rem} 次机会）"))
-            if len(norm) >= 2 and key not in user_wrong_burned:
+            if key not in user_wrong_burned:
                 user_wrong_burned.add(key)
                 total_attempts += 1
                 if max_total > 0 and first_win_time is None and total_attempts >= max_total:
@@ -1978,6 +1999,8 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_end_bonus()))
+                        if not official:
+                            await send_result_safe(ev, ev.plain_result(f"🎉 {uname} 答对了！其他玩家 {bonus_sec} 秒内仍可作答！"))
                     elif bonus_sec == 0:
                         controller.stop()
                 return
