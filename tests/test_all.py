@@ -869,6 +869,7 @@ def test_pjsk_session_filter_registers_on_command_event_and_accepts_slash_digits
     from astrbot_plugin_pjsk_games.services.qq_buttons import escape_qq_markdown
 
     assert escape_qq_markdown("1-10") == "1-10"
+    assert escape_qq_markdown("MORE MORE JUMP!") == "MORE MORE JUMP!"
 
     class CommandFilter:
         pass

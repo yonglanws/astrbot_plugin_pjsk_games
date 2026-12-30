@@ -1229,33 +1229,38 @@ class PjskGamesPlugin(Star):
             ans_idx = next(i for i, o in enumerate(options) if int(o["id"]) == int(target["id"])) + 1
 
             display_mode = str(self.config.get("lyrics_display_mode", "image") or "image").strip().lower()
-            jk_results = await asyncio.gather(
-                *[self.assets.fetch_jacket(srv, str(o.get("jacket") or o["assetbundleName"])) for o in options],
-                return_exceptions=True,
-            )
-            jackets = [r[0] if isinstance(r, tuple) else None for r in jk_results]
-            try:
-                opt_data = await asyncio.to_thread(
-                    self.html_renderer.build_options_data,
-                    options,
-                    jackets,
-                    title="歌词猜曲选项",
-                    subtitle=f"{SERVER_LABELS[srv]}题库 · 根据歌词片段选择曲目",
-                    tag="歌词猜曲",
-                    colophon="PJSK 娱乐 · 歌词猜曲",
-                )
-                options_path = await self._try_t2i(
-                    "options_card.html", opt_data, viewport_width=860, umo=sid
-                )
-                if not options_path:
-                    options_path = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
-            finally:
-                for jk in jackets:
-                    if jk is not None:
-                        jk.close()
 
-            if display_mode == "image":
-                lyrics_img = await self._try_t2i(
+            async def _build_options_img() -> Optional[Path | str]:
+                jk_results = await asyncio.gather(
+                    *[self.assets.fetch_jacket(srv, str(o.get("jacket") or o["assetbundleName"])) for o in options],
+                    return_exceptions=True,
+                )
+                jackets = [r[0] if isinstance(r, tuple) else None for r in jk_results]
+                try:
+                    opt_data = await asyncio.to_thread(
+                        self.html_renderer.build_options_data,
+                        options,
+                        jackets,
+                        title="歌词猜曲选项",
+                        subtitle=f"{SERVER_LABELS[srv]}题库 · 根据歌词片段选择曲目",
+                        tag="歌词猜曲",
+                        colophon="PJSK 娱乐 · 歌词猜曲",
+                    )
+                    out = await self._try_t2i(
+                        "options_card.html", opt_data, viewport_width=860, umo=sid
+                    )
+                    if not out:
+                        out = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
+                    return out
+                finally:
+                    for jk in jackets:
+                        if jk is not None:
+                            jk.close()
+
+            async def _build_lyrics_card() -> Optional[Path | str]:
+                if display_mode != "image":
+                    return None
+                out = await self._try_t2i(
                     "lyrics_card.html",
                     self.html_renderer.build_lyrics_data(
                         snippet,
@@ -1265,10 +1270,16 @@ class PjskGamesPlugin(Star):
                     viewport_width=860,
                     umo=sid,
                 )
-                if not lyrics_img:
-                    lyrics_img = await asyncio.to_thread(
+                if not out:
+                    out = await asyncio.to_thread(
                         self.render.render_lyrics_card_sync, snippet, credit_text=credit_text
                     )
+                return out
+
+            options_path, lyrics_img = await asyncio.gather(
+                _build_options_img(),
+                _build_lyrics_card(),
+            )
 
             fb_tip = "（暂用日服）" if fell_back else ""
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
