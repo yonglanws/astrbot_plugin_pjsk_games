@@ -244,7 +244,8 @@ class PjskGameInputFilter(_CustomFilterBase):
                     return True
                 return False
             return False
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[pjsk_games] 输入过滤器异常: {exc}")
             return False
 
 
@@ -369,6 +370,7 @@ class PjskGamesPlugin(Star):
         self._server_prefs: dict[str, str] = {}
         self._active_sessions: set[str] = set()
         self._active_rounds: dict[str, dict[str, Any]] = {}
+        self._round_events: dict[str, list[tuple[float, Any]]] = {}
         self._runtime_restored = False
         self._auto_sessions: dict[str, str] = {}  # session_id -> game_type
         self._auto_stop_events: dict[str, asyncio.Event] = {}
@@ -459,6 +461,7 @@ class PjskGamesPlugin(Star):
         self.db.close_all()
         self._active_sessions.clear()
         self._active_rounds.clear()
+        self._round_events.clear()
         self._auto_sessions.clear()
         self._auto_stop_events.clear()
         self._round_done_events.clear()
@@ -1032,7 +1035,7 @@ class PjskGamesPlugin(Star):
                 "user_names": {},
                 "total_wrong": 0,
             }
-            self._register_round(sid, state)
+            self._register_round(sid, state, event=event)
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
@@ -1179,7 +1182,7 @@ class PjskGamesPlugin(Star):
                 "user_names": {},
                 "total_attempts": 0,
             }
-            self._register_round(sid, state)
+            self._register_round(sid, state, event=event)
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
@@ -1314,7 +1317,7 @@ class PjskGamesPlugin(Star):
                 "wrong_msgs": 0,
                 "hint_sent": False,
             }
-            self._register_round(sid, state)
+            self._register_round(sid, state, event=event)
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
@@ -1536,7 +1539,7 @@ class PjskGamesPlugin(Star):
                 "user_names": {},
                 "total_wrong": 0,
             }
-            self._register_round(sid, state)
+            self._register_round(sid, state, event=event)
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
@@ -1683,7 +1686,7 @@ class PjskGamesPlugin(Star):
                 "winner_keys": [],
                 "participants": {},
             }
-            self._register_round(sid, state)
+            self._register_round(sid, state, event=event)
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
@@ -1802,6 +1805,7 @@ class PjskGamesPlugin(Star):
                     continue
                 if r.get("auto_mode"):
                     r["reloaded_auto"] = True
+                r["reloaded"] = True
                 self._active_rounds[sid_s] = r
                 self._active_sessions.add(sid_s)
                 restored += 1
@@ -1813,9 +1817,47 @@ class PjskGamesPlugin(Star):
         if self._watchdog_event is not None:
             self._watchdog_event.set()
 
-    def _register_round(self, sid: str, state: dict[str, Any]) -> None:
+    def _remember_round_event(self, sid: str, event: Any) -> None:
+        if event is None:
+            return
+        bucket = self._round_events.setdefault(sid, [])
+        msg_obj = getattr(event, "message_obj", None)
+        msg_id = str(getattr(msg_obj, "message_id", "") or "").strip() if msg_obj is not None else ""
+        bucket[:] = [
+            (ts, ev)
+            for ts, ev in bucket
+            if ev is not event
+            and not (
+                msg_id
+                and str(getattr(getattr(ev, "message_obj", None), "message_id", "") or "").strip() == msg_id
+            )
+        ]
+        bucket.append((time.time(), event))
+        if len(bucket) > 6:
+            del bucket[:-6]
+
+    def _pick_settlement_event(self, sid: str) -> Any:
+        bucket = self._round_events.get(sid)
+        if not bucket:
+            return None
+        now = time.time()
+        candidates = [
+            ev
+            for ts, ev in reversed(bucket)
+            if not is_official_event(ev) or (now - ts) < 270.0
+        ]
+        if not candidates:
+            return None
+        for reserve in (2, 1, 0):
+            for ev in candidates:
+                if can_send_passive(ev, reserve=reserve):
+                    return ev
+        return None
+
+    def _register_round(self, sid: str, state: dict[str, Any], *, event: Any = None) -> None:
         self._active_rounds[sid] = state
         self._active_sessions.add(sid)
+        self._remember_round_event(sid, event)
         self._save_runtime_state()
         self._wake_watchdog()
 
@@ -1843,7 +1885,8 @@ class PjskGamesPlugin(Star):
                 for sid, reason in due:
                     if self._stopping:
                         break
-                    await self._finalize_round(sid, reason=reason)
+                    settle_ev = self._pick_settlement_event(sid)
+                    await self._finalize_round(sid, event=settle_ev, reason=reason)
                 await asyncio.sleep(0.4)
             except asyncio.CancelledError:
                 raise
@@ -1876,8 +1919,9 @@ class PjskGamesPlugin(Star):
         self, r: dict[str, Any], text: str, answer_image_path: Optional[Path | str] = None
     ) -> None:
         if r.get("is_official"):
+            tag = "重载后结算" if r.get("reloaded") else "结算跳过"
             logger.info(
-                f"[pjsk_games] 官机对局 {r.get('session_id')} 重载后超时结算（无可用被动回复 msg_id，战绩已落库）"
+                f"[pjsk_games] 官机对局 {r.get('session_id')} {tag}（无可用被动回复 msg_id，战绩已落库）"
             )
             return
         send_fn = getattr(self.context, "send_message", None)
@@ -1904,6 +1948,7 @@ class PjskGamesPlugin(Star):
                 r = self._active_rounds.pop(sid, None)
                 if r is None:
                     return None
+                self._round_events.pop(sid, None)
                 self._active_sessions.discard(sid)
                 if not r.get("is_test"):
                     self._record_cooldown(sid)
@@ -2179,6 +2224,7 @@ class PjskGamesPlugin(Star):
                         if chosen_idx is None:
                             return False
 
+                    self._remember_round_event(sid, ev)
                     winner_keys = r.setdefault("winner_keys", [])
                     if key in winner_keys:
                         return True
@@ -2244,6 +2290,7 @@ class PjskGamesPlugin(Star):
                     target_cid = int(r.get("target_cid", 0) or 0)
                     if cid != target_cid and len(norm) < 2:
                         return False
+                    self._remember_round_event(sid, ev)
                     uname = self._display_sender_name(ev)
                     is_correct = cid == target_cid
                     if not is_correct and r.get("first_win_ts") is not None:
@@ -2305,6 +2352,7 @@ class PjskGamesPlugin(Star):
                         target_song, cleaned, exact_ids, mode=str(r.get("match_mode") or "permissive")
                     )
                     if ok:
+                        self._remember_round_event(sid, ev)
                         uname = self._display_sender_name(ev)
                         r.setdefault("user_names", {})[key] = uname
                         winner_keys.append(key)
@@ -2323,6 +2371,7 @@ class PjskGamesPlugin(Star):
                         norm = normalize_text(cleaned)
                         if norm not in exact_ids:
                             return False
+                        self._remember_round_event(sid, ev)
                         uname = self._display_sender_name(ev)
                         r.setdefault("user_names", {})[key] = uname
                         r["wrong_msgs"] = int(r.get("wrong_msgs", 0) or 0) + 1
@@ -2361,6 +2410,7 @@ class PjskGamesPlugin(Star):
                         if r.get("first_win_ts") is not None and (now - float(r["first_win_ts"])) <= bonus_sec:
                             hit = await asyncio.to_thread(matcher.find_exact, cleaned)
                             if hit and int(hit["id"]) == int(target["id"]) and key not in winner_keys:
+                                self._remember_round_event(sid, ev)
                                 winner_keys.append(key)
                                 r.setdefault("winners", []).append({"user_id": uid, "platform_name": plat, "name": self._display_sender_name(ev)})
                                 self._save_runtime_state()
@@ -2390,6 +2440,7 @@ class PjskGamesPlugin(Star):
                     if status == "finished":
                         return True
 
+                    self._remember_round_event(sid, ev)
                     r["rows"] = wgame.rows
                     r["guessed_ids"] = list(r.get("guessed_ids") or ()) + [int(guess_song["id"])]
                     r["guess_count"] = wgame.guess_count

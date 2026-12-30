@@ -1364,3 +1364,129 @@ def test_score_card_templates_render_all_and_single():
         renderer.build_single_score_data("wordle", "慵懒午睡", "2155762216", all_scores["wordle"]),
     )
     assert "最佳 / 平均" in html_w and "平均 4.5 次" in html_w
+
+
+@pytest.mark.asyncio
+async def test_pjsk_official_card_filter_and_bonus_watchdog_settlement(tmp_path: Path, monkeypatch):
+    import time
+    from astrbot_plugin_pjsk_games import main as pjsk_main
+
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    p = pjsk_main.PjskGamesPlugin(
+        context=None,
+        config={
+            "default_server": "sc",
+            "bonus_time_after_first_answer": 1,
+            "native_buttons_enabled": False,
+            "t2i_render_enabled": False,
+        },
+    )
+    p.db.init_db()
+    p._characters_by_id = {
+        6: {"id": 6, "fullNameChinese": "桐谷遥", "fullName": "桐谷遥"},
+        8: {"id": 8, "fullNameChinese": "日野森雫", "fullName": "日野森雫"},
+    }
+    p._char_answer_to_id = {"hrk": 6, "szk": 8, "桐谷遥": 6}
+
+    class _At:
+        def __init__(self, qq: str):
+            self.qq = qq
+
+    class _OffEv:
+        def __init__(self, msg: str, msg_id: str, uid: str = "46D9411400CB32643A41668ACEE93069", *, at_bot: bool = True, used: int = 0):
+            self.message_str = msg
+            self._uid = uid
+            self._name = "再生"
+            self.unified_msg_origin = "qq_offficial:GroupMessage:AEE4687C42A8824C4F565D571D1B4CE0"
+            self.is_at_or_wake_command = at_bot
+            self._extras = {"_passive_sends_used": used}
+            self.sent: list[str] = []
+            self.message_obj = types.SimpleNamespace(
+                self_id="75A90583D8BD8BAAD840FE892EC4A6F1",
+                message_id=msg_id,
+                message=[_At("75A90583D8BD8BAAD840FE892EC4A6F1")] if at_bot else [],
+            )
+
+        def get_sender_id(self): return self._uid
+        def get_sender_name(self): return self._name
+        def get_self_id(self): return self.message_obj.self_id
+        def get_platform_name(self): return "qq_official"
+        def get_group_id(self): return "AEE4687C42A8824C4F565D571D1B4CE0"
+        def get_extra(self, key, default=None): return self._extras.get(key, default)
+        def set_extra(self, key, val): self._extras[key] = val
+        def plain_result(self, text): return text
+        def make_result(self): return types.SimpleNamespace(chain=[], use_markdown=lambda _b: None)
+        async def send(self, res): self.sent.append(str(getattr(res, "chain", res)))
+
+    async def _no_card(*_a, **_kw):
+        return None, None
+
+    monkeypatch.setattr(p.assets, "fetch_card", _no_card)
+
+    sid = "qq_offficial:GroupMessage:AEE4687C42A8824C4F565D571D1B4CE0"
+    start_ev = _OffEv("/猜卡面", "m_start", used=2)
+    p._register_round(
+        sid,
+        {
+            "game": "card",
+            "session_id": sid,
+            "umo": sid,
+            "group_id": "AEE4687C42A8824C4F565D571D1B4CE0",
+            "server": "sc",
+            "is_official": True,
+            "auto_mode": False,
+            "is_test": False,
+            "reserved": False,
+            "per_game": True,
+            "starter_uid": start_ev.get_sender_id(),
+            "starter_plat": "qq_official",
+            "score_val": 2,
+            "target_cid": 6,
+            "char_name": "桐谷遥",
+            "chosen_card": {"id": 191, "rarity": "rarity_4", "prefix": "献给努力的你", "assetbundleName": "res006_no008"},
+            "trained": True,
+            "per_user_max": 3,
+            "max_total": 10,
+            "bonus_sec": 1,
+            "end_after_bonus": True,
+            "deadline_ts": time.time() + 30.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_guess_counts": {},
+            "user_tried_chars": {},
+            "user_wrong_burned": [],
+            "user_names": {},
+            "total_attempts": 0,
+        },
+        event=start_ev,
+    )
+
+    flt = pjsk_main.PjskGameInputFilter()
+    assert flt.filter(_OffEv("szk", "m1")) is True
+    assert flt.filter(_OffEv("/答  hrk", "m2")) is True
+    assert flt.filter(_OffEv("hrk", "m3", at_bot=False)) is False
+    assert flt.filter(_OffEv("/天气", "m4")) is False
+    assert flt.filter(_OffEv("退出本局", "m5", at_bot=False)) is True
+
+    wrong_ev = _OffEv("szk", "m_wrong", used=0)
+    win_ev = _OffEv("/答  hrk", "m_win", used=0)
+    try:
+        assert await p._handle_round_input(wrong_ev) is True
+        assert await p._handle_round_input(win_ev) is True
+        assert p._active_rounds[sid]["first_win_ts"] is not None
+        assert not win_ev.sent  # no mid-round spoiler
+
+        # Watchdog picks the fresh 0-used winning event instead of dropping settlement!
+        picked = p._pick_settlement_event(sid)
+        assert picked is win_ev
+        out = await p._finalize_round(sid, event=picked, reason="bonus") or ""
+        assert "再生答对了（+2 分）" in out and "桐谷遥" in out
+        assert any("再生答对了" in s for s in win_ev.sent), win_ev.sent
+        assert sid not in p._round_events
+        st = p.db.get_user_stats("46D9411400CB32643A41668ACEE93069", "qq_official", "card")
+        assert st["score"] == 2 and st["correct_attempts"] == 1
+    finally:
+        await p.terminate()
+
