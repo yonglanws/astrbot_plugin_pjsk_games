@@ -135,6 +135,13 @@ PLUGIN_VERSION = "1.0.0"
 _RECENT_HISTORY_SIZE = 20
 
 
+def _strip_answer_prefix(text: str) -> str:
+    s = str(text or "").strip()
+    if len(s) >= 2 and s[0] == "答" and s[1] in (" ", "　", ":", "："):
+        return s[2:].strip()
+    return s
+
+
 class _PjskSessionFilter(SessionFilter):
     """命名空间隔离的 session_waiter 过滤器，避免跨插件会话键冲突与吞指令。"""
 
@@ -533,7 +540,7 @@ class PjskGamesPlugin(Star):
                             self.context,
                             event,
                             text,
-                            round_intro_buttons(options_count=options_count, auto_mode=auto_mode),
+                            round_intro_buttons(options_count=options_count, auto_mode=auto_mode, game=game),
                         )
                         if kb_ok:
                             return True
@@ -547,7 +554,7 @@ class PjskGamesPlugin(Star):
                     self.context,
                     event,
                     text,
-                    round_intro_buttons(options_count=options_count, auto_mode=auto_mode),
+                    round_intro_buttons(options_count=options_count, auto_mode=auto_mode, game=game),
                 )
                 if kb_ok:
                     return True
@@ -1437,7 +1444,7 @@ class PjskGamesPlugin(Star):
             async def wordle_waiter(controller: Any, ev: Any) -> None:
                 nonlocal first_win_time, quit_round, timed_out, bonus_task
                 raw = str(getattr(ev, "message_str", "") or "").strip()
-                cleaned = strip_command_prefix(raw)
+                cleaned = _strip_answer_prefix(strip_command_prefix(raw))
                 if not cleaned:
                     return
                 uid, plat, _, _ = await self._resolve_identity(ev)
@@ -1852,7 +1859,7 @@ class PjskGamesPlugin(Star):
         @session_waiter(timeout=timeout, record_history_chains=False)
         async def waiter(controller: Any, ev: Any) -> None:
             nonlocal total_attempts, first_win_time, quit_round, max_wrong_reached, bonus_task
-            cleaned = strip_command_prefix(str(getattr(ev, "message_str", "") or "").strip())
+            cleaned = _strip_answer_prefix(strip_command_prefix(str(getattr(ev, "message_str", "") or "").strip()))
             if not cleaned:
                 return
             uid, plat, _, _ = await self._resolve_identity(ev)
@@ -1994,7 +2001,7 @@ class PjskGamesPlugin(Star):
         @session_waiter(timeout=timeout, record_history_chains=False)
         async def waiter(controller: Any, ev: Any) -> None:
             nonlocal total_attempts, wrong_msgs, hint_sent, first_win_time, quit_round, max_wrong_reached, bonus_task
-            cleaned = strip_command_prefix(str(getattr(ev, "message_str", "") or "").strip())
+            cleaned = _strip_answer_prefix(strip_command_prefix(str(getattr(ev, "message_str", "") or "").strip()))
             if not cleaned:
                 return
             uid, plat, _, _ = await self._resolve_identity(ev)

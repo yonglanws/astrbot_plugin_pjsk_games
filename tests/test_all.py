@@ -812,6 +812,14 @@ async def test_native_qq_buttons_layout_fallback_and_passive_budget(tmp_path: Pa
     assert len(p10["content"]["rows"][0]["buttons"]) == 5
     assert [b["render_data"]["label"] for b in p10["content"]["rows"][2]["buttons"]] == ["退出本局", "退出自动"]
 
+    pc = build_keyboard_payload(round_intro_buttons(game="card"))
+    assert pc is not None and [b["render_data"]["label"] for b in pc["content"]["rows"][0]["buttons"]] == ["输入角色", "退出本局"]
+    assert pc["content"]["rows"][0]["buttons"][0]["action"]["data"] == "/答 "
+    assert pc["content"]["rows"][0]["buttons"][0]["action"]["enter"] is False
+
+    pj = build_keyboard_payload(round_intro_buttons(game="jacket"))
+    assert pj is not None and [b["render_data"]["label"] for b in pj["content"]["rows"][0]["buttons"]] == ["输入歌名", "退出本局"]
+
     ps = build_keyboard_payload(round_settlement_buttons({"quick_entries": ["猜歌", "猜卡面", "猜曲绘", "歌词猜曲", "Wordle"]}, "song", "jp"))
     assert ps is not None and len(ps["content"]["rows"]) == 2
     assert all(b["action"]["type"] == 2 for row in ps["content"]["rows"] for b in row["buttons"])

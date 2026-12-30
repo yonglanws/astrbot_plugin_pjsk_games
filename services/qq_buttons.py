@@ -513,7 +513,12 @@ class NativeKeyboardSender:
 # ---------- PJSK 五合一游戏按钮预设 ----------
 
 
-def round_intro_buttons(*, options_count: int = 0, auto_mode: bool = False) -> ButtonRows:
+def round_intro_buttons(
+    *,
+    options_count: int = 0,
+    auto_mode: bool = False,
+    game: str = "",
+) -> ButtonRows:
     rows: list[tuple[NativeButton, ...]] = []
     n = max(0, int(options_count))
     if 0 < n <= 20:
@@ -526,9 +531,15 @@ def round_intro_buttons(*, options_count: int = 0, auto_mode: bool = False) -> B
                     for i in range(start, end + 1)
                 )
             )
-    ctrl: list[NativeButton] = [
+    ctrl: list[NativeButton] = []
+    if n == 0 and game in ("card", "jacket", "wordle"):
+        input_label = "输入角色" if game == "card" else "输入歌名"
+        ctrl.append(
+            NativeButton(input_label, "/答 ", enter=False, style=1, button_id=f"pjsk_input_{game}")
+        )
+    ctrl.append(
         NativeButton("退出本局", "/退出本局", enter=True, style=0, button_id="pjsk_quit_round")
-    ]
+    )
     if auto_mode:
         ctrl.append(
             NativeButton("退出自动", "/退出自动模式", enter=True, style=0, button_id="pjsk_quit_auto")
