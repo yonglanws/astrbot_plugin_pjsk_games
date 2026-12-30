@@ -524,6 +524,8 @@ def test_html_renderer_templates_and_escaping():
     assert "未绑QQ" not in h_rnk and "aaaa…AAAA" not in h_rnk and "aaaa…aaaa" in h_rnk
     h_rnk_e = hr.render_html("ranking_card.html", hr.build_ranking_data("wordle", []))
     assert "暂无上榜记录" in h_rnk_e
+    h_wrd_empty = hr.render_html("wordle_card.html", hr.build_wordle_data([], max_guesses=12, server_label="国服"))
+    assert "0/12 步" in h_wrd_empty and "剩余 12 次机会" in h_wrd_empty
     h_wrd = hr.render_html("wordle_card.html", hr.build_wordle_data([compare_songs(
         {"id": 1, "title": "A", "cn": "", "publishedAt": "2020-09-30", "newlyWritten": False, "category": "虚拟歌手", "composer": "kz", "bpm": 150, "master": 26, "append": True},
         {"id": 1, "title": "A", "cn": "", "publishedAt": "2020-09-30", "newlyWritten": False, "category": "虚拟歌手", "composer": "kz", "bpm": 150, "master": 26, "append": True},

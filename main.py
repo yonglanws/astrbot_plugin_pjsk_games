@@ -1416,9 +1416,32 @@ class PjskGamesPlugin(Star):
             other_srv = SERVER_SC if srv == SERVER_JP else SERVER_JP
             other_matcher = self._matchers.get(other_srv)
 
+            init_wd = self.html_renderer.build_wordle_data(
+                [],
+                max_guesses=max_g,
+                server_label=SERVER_LABELS[srv],
+            )
+            init_bp = await self._try_t2i("wordle_card.html", init_wd, viewport_width=1010, umo=sid)
+            if not init_bp:
+                init_bp = await asyncio.to_thread(
+                    self.render.render_wordle_board_sync,
+                    [],
+                    max_guesses=max_g,
+                    server_label=SERVER_LABELS[srv],
+                )
+            if init_bp:
+                board_paths.append(init_bp)
+
             fb_tip = "（暂用日服）" if fell_back else ""
             intro = f"🟩 Wordle · {SERVER_LABELS[srv]}{fb_tip}｜{max_g}次"
-            if not await self._send_round_intro(event, "wordle", srv, intro, auto_mode=auto_mode):
+            if not await self._send_round_intro(
+                event,
+                "wordle",
+                srv,
+                intro,
+                auto_mode=auto_mode,
+                media_comp=Comp.Image(file=str(init_bp)) if init_bp else None,
+            ):
                 return {"ok": False, "reason": "开局消息发送失败"}
 
             t_cn = str(target.get("cn") or "").strip()
@@ -1552,6 +1575,19 @@ class PjskGamesPlugin(Star):
                 board_paths.append(bp)
                 if not official or can_send_passive(ev, reserve=0):
                     await send_result_safe(ev, ev.image_result(str(bp)))
+                if (
+                    status == "continue"
+                    and official
+                    and cfg_bool(self.config, "native_buttons_enabled", True)
+                    and can_use_native_keyboard(ev)
+                    and can_send_passive(ev, reserve=0)
+                ):
+                    await self.qq_buttons.send_text(
+                        self.context,
+                        ev,
+                        f"第 {game.guess_count}/{max_g} 步",
+                        round_intro_buttons(auto_mode=auto_mode, game="wordle"),
+                    )
                 if status == "fail":
                     controller.stop()
 
