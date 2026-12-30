@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=860">
+  <title>歌词猜曲</title>
+  <style>
+    :root {
+      --accent: {{ theme.accent }};
+      --accent-dark: {{ theme.accent_dark }};
+      --accent-soft: {{ theme.accent_soft }};
+      --accent-ink: {{ theme.accent_ink }};
+      --paper: {{ theme.paper }};
+      --paper-alt: {{ theme.paper_alt }};
+      --canvas: {{ theme.canvas }};
+      --ink: {{ theme.ink }};
+      --muted: {{ theme.muted }};
+      --subtle: {{ theme.subtle }};
+      --line: {{ theme.line }};
+      --tone-bg: {{ theme.tone_bg }};
+      --tone-fg: {{ theme.tone_fg }};
+    }
+    {% include "_base.css.html" %}
+  </style>
+</head>
+<body>
+  <article class="card">
+    <div class="top-stripe"></div>
+
+    <header class="head">
+      <div class="mast">
+        <div class="mast-left">
+          <span class="ip-mark">{{ theme.name }}</span>
+          <span class="groups-text">根据以下歌词片段猜曲目</span>
+        </div>
+        <div class="mast-right">
+          <span class="case-code">{{ pairs|length }} 句</span>
+          <span class="tone-tag">歌词猜曲</span>
+        </div>
+      </div>
+
+      <div class="title-wrap">
+        <h1 class="title">歌词线索</h1>
+      </div>
+    </header>
+
+    <div class="seam"></div>
+
+    <section class="lyric-sec">
+      <div class="quote-glyph">“</div>
+      {% for pair in pairs %}
+      <div class="lyric-pair">
+        <div class="lyric-jp">{{ pair.jp }}</div>
+        {% if pair.zh %}
+        <div class="lyric-zh">{{ pair.zh }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+      {% if credit_text %}
+      <div class="lyric-credit">{{ credit_text }}</div>
+      {% endif %}
+    </section>
+
+    <footer class="cmd-bar">
+      <div class="cmd-items">
+        <span><code>1-10</code> 结合选项图编号作答</span>
+        <span><code>歌名/别名</code> 直接作答</span>
+        <span><code>退出本局</code> 结束</span>
+      </div>
+      <span class="colophon">PJSK 娱乐 · 歌词猜曲</span>
+    </footer>
+  </article>
+</body>
+</html>

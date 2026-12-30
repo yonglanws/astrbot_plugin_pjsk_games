@@ -398,5 +398,25 @@
         }
       }
     }
+  },
+  "t2i_render_enabled": {
+    "description": "使用 HTML + t2i 渲染卡片（海龟汤日系印刷票据风，失败自动回退 Pillow）",
+    "type": "bool",
+    "default": true
+  },
+  "t2i_timeout_seconds": {
+    "description": "单次 t2i 渲染超时（秒）",
+    "type": "float",
+    "default": 25.0
+  },
+  "moesekai_lyrics_enabled": {
+    "description": "使用 Moesekai 公开歌词源作为主歌词库（失败或缺失时自动回退内置 LRC）",
+    "type": "bool",
+    "default": true
+  },
+  "moesekai_lyrics_base_url": {
+    "description": "Moesekai 公开歌词目录地址",
+    "type": "string",
+    "default": "https://translation.exmeaning.com/files/translation/lyrics"
   }
 }

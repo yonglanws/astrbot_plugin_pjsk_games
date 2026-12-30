@@ -296,7 +296,12 @@ class RenderService:
 
     # ---------- 3. 歌词卡片（卡片容器+左侧强调条+严格行高排版） ----------
 
-    def render_lyrics_card_sync(self, pairs: list[tuple[str, str]]) -> Path:
+    def render_lyrics_card_sync(
+        self,
+        pairs: list[tuple[str, str]],
+        *,
+        credit_text: str = "歌词和翻译来自 Moesekai，歌词翻译：雪莹ちゃん",
+    ) -> Path:
         outer_pad = 24
         card_pad = 28
         img_w = 820
@@ -325,7 +330,8 @@ class RenderService:
             probe.close()
 
         card_top = outer_pad
-        card_h = 84 + content_h + 54
+        credit_h = 38 if credit_text else 0
+        card_h = 84 + content_h + credit_h + 54
         img_h = max(260, outer_pad * 2 + card_h)
         img = Image.new("RGB", (img_w, img_h), _BG_COLOR)
         draw = ImageDraw.Draw(img)
@@ -360,9 +366,17 @@ class RenderService:
                 draw.line((x_text, div_y, img_w - outer_pad - card_pad, div_y), fill=(238, 242, 248), width=1)
                 y += pair_gap
 
+        if credit_text:
+            draw.rounded_rectangle(
+                (x_text, card_top + card_h - 76, img_w - outer_pad - card_pad, card_top + card_h - 44),
+                radius=6,
+                fill=(233, 244, 250),
+            )
+            draw.text((x_text + 12, card_top + card_h - 68), credit_text, font=self._get_font(15), fill=(10, 93, 137))
+
         hint = "请结合选项图发送编号或歌名作答"
         hw = self._measure_w(draw, hint, f_hint)
-        draw.text((img_w - outer_pad - card_pad - hw, card_top + card_h - 34), hint, font=f_hint, fill=_TEXT_MUTED)
+        draw.text((img_w - outer_pad - card_pad - hw, card_top + card_h - 32), hint, font=f_hint, fill=_TEXT_MUTED)
         return self._save_image(img, "lyrics", fmt="JPEG", quality=88)
 
     # ---------- 4. 统一排行榜 ----------

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=860">
+  <title>PJSK 猜歌题型统计</title>
+  <style>
+    :root {
+      --accent: {{ theme.accent }};
+      --accent-dark: {{ theme.accent_dark }};
+      --accent-soft: {{ theme.accent_soft }};
+      --accent-ink: {{ theme.accent_ink }};
+      --paper: {{ theme.paper }};
+      --paper-alt: {{ theme.paper_alt }};
+      --canvas: {{ theme.canvas }};
+      --ink: {{ theme.ink }};
+      --muted: {{ theme.muted }};
+      --subtle: {{ theme.subtle }};
+      --line: {{ theme.line }};
+      --tone-bg: {{ theme.tone_bg }};
+      --tone-fg: {{ theme.tone_fg }};
+    }
+    {% include "_base.css.html" %}
+  </style>
+</head>
+<body>
+  <article class="card">
+    <div class="top-stripe"></div>
+
+    <header class="head">
+      <div class="mast">
+        <div class="mast-left">
+          <span class="ip-mark">{{ theme.name }}</span>
+          <span class="groups-text">猜歌全服题型表现</span>
+        </div>
+        <div class="mast-right">
+          <span class="case-code">{{ items|length }} 种题型</span>
+          <span class="tone-tag">统计</span>
+        </div>
+      </div>
+
+      <div class="title-wrap">
+        <h1 class="title">猜歌题型正确率统计</h1>
+      </div>
+    </header>
+
+    <div class="seam"></div>
+
+    <section class="stat-sec">
+      {% if items %}
+      {% for s in items %}
+      <div class="stat-row">
+        <div class="stat-top">
+          <span class="stat-mode">{{ s.mode }}</span>
+          <span class="stat-val {{ s.level }}">{{ s.pct_text }}  ({{ s.correct }}/{{ s.total }})</span>
+        </div>
+        <div class="prog-track">
+          <div class="prog-fill {{ s.level }}" style="width: {{ s.pct }}%;"></div>
+        </div>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="lb-empty">暂无题型统计数据，快去猜一首吧！</div>
+      {% endif %}
+    </section>
+
+    <footer class="cmd-bar">
+      <div class="cmd-items">
+        <span><code>猜歌</code> 开一局</span>
+        <span><code>猜歌排行榜</code> 排行</span>
+      </div>
+      <span class="colophon">PJSK 娱乐 · 题型统计</span>
+    </footer>
+  </article>
+</body>
+</html>

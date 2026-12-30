@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1010">
+  <title>PJSK Wordle · {{ server_label }}</title>
+  <style>
+    :root {
+      --accent: {{ theme.accent }};
+      --accent-dark: {{ theme.accent_dark }};
+      --accent-soft: {{ theme.accent_soft }};
+      --accent-ink: {{ theme.accent_ink }};
+      --paper: {{ theme.paper }};
+      --paper-alt: {{ theme.paper_alt }};
+      --canvas: {{ theme.canvas }};
+      --ink: {{ theme.ink }};
+      --muted: {{ theme.muted }};
+      --subtle: {{ theme.subtle }};
+      --line: {{ theme.line }};
+      --tone-bg: {{ theme.tone_bg }};
+      --tone-fg: {{ theme.tone_fg }};
+    }
+    {% include "_base.css.html" %}
+  </style>
+</head>
+<body class="wide">
+  <article class="card">
+    <div class="top-stripe"></div>
+
+    <header class="head">
+      <div class="mast">
+        <div class="mast-left">
+          <span class="ip-mark">{{ theme.name }}</span>
+          <span class="groups-text">{{ server_label }}题库 · 乐曲属性推理</span>
+        </div>
+        <div class="mast-right">
+          <span class="case-code">{{ rows|length }}/{{ max_guesses }} 步</span>
+          <span class="tone-tag">{% if reveal_row %}已揭晓{% else %}Wordle{% endif %}</span>
+        </div>
+      </div>
+
+      <div class="title-wrap">
+        <h1 class="title">PJSK Wordle</h1>
+        <div class="meta-line">
+          <span>{% if reveal_row %}本局已结束，深色行为目标曲目{% else %}剩余 {{ remaining }} 次机会 · 发送歌名或别名继续猜测{% endif %}</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="seam"></div>
+
+    <section class="wd-sec">
+      <div class="wd-grid">
+        {% for h in headers %}
+        <div class="wd-hdr">{{ h }}</div>
+        {% endfor %}
+      </div>
+
+      {% for row in rows %}
+      <div class="wd-grid">
+        {% for cell in row %}
+        <div class="wd-cell {{ cell.status }}">{{ cell.value }}{% if cell.arrow %}<span class="wd-arrow">{{ cell.arrow }}</span>{% endif %}</div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+
+      {% if reveal_row %}
+      <div class="wd-grid">
+        {% for cell in reveal_row %}
+        <div class="wd-cell reveal">{{ cell.value }}</div>
+        {% endfor %}
+      </div>
+      {% elif show_empty_slot %}
+      <div class="wd-grid">
+        {% for _ in headers %}
+        <div class="wd-cell empty">.</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="wd-legend">
+        <span class="wd-leg-item"><span class="wd-swatch exact"></span>完全一致</span>
+        <span class="wd-leg-item"><span class="wd-swatch close"></span>接近 (±阈值)</span>
+        <span class="wd-leg-item"><span class="wd-swatch miss"></span>不同</span>
+        {% if reveal_row %}
+        <span class="wd-leg-item"><span class="wd-swatch reveal"></span>正确答案</span>
+        {% endif %}
+        <span class="sep">|</span>
+        <span class="wd-leg-item">↑ 目标更大 / 更晚</span>
+        <span class="wd-leg-item">↓ 目标更小 / 更早</span>
+      </div>
+    </section>
+
+    <footer class="cmd-bar">
+      <div class="cmd-items">
+        <span><code>歌名/别名</code> 提交猜测</span>
+        <span><code>退出本局</code> 放弃</span>
+        <span><code>wordle排行榜</code> 排行</span>
+      </div>
+      <span class="colophon">PJSK 娱乐 · Wordle</span>
+    </footer>
+  </article>
+</body>
+</html>

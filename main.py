@@ -102,8 +102,15 @@ from .services.common import (
 )
 from .services.db_service import DatabaseService
 from .services.effect_service import EFFECT_LABELS, apply_effect_sync, choose_effect
+from .services.html_renderer import HtmlRenderer
 from .services.http_client import HttpClient
-from .services.lyrics_service import LyricsService, format_snippet_text, select_snippet_pairs
+from .services.lyrics_service import (
+    DEFAULT_MOESEKAI_LYRICS_BASE_URL,
+    MOESEKAI_ATTRIBUTION_TEXT,
+    LyricsService,
+    format_snippet_text,
+    select_snippet_pairs,
+)
 from .services.master_data_service import MasterDataService
 from .services.render_service import RenderService
 from .services.stats_service import StatsService
@@ -194,8 +201,14 @@ class PjskGamesPlugin(Star):
         self.db = DatabaseService(self.data_dir / "pjsk_games.db")
         self.assets = AssetService(self.data_dir, self.config, self.http)
         self.audio = AudioService(self.output_dir, self.assets, self.config, self.http)
-        self.lyrics = LyricsService(self.resources_dir / "lyrics")
+        self.lyrics = LyricsService(
+            self.resources_dir / "lyrics",
+            cache_dir=self.data_dir / "lyrics_cache",
+            http=self.http,
+            base_url=str(self.config.get("moesekai_lyrics_base_url", DEFAULT_MOESEKAI_LYRICS_BASE_URL) or DEFAULT_MOESEKAI_LYRICS_BASE_URL),
+        )
         self.render = RenderService(self.resources_dir, self.output_dir)
+        self.html_renderer = HtmlRenderer(self.plugin_dir / "templates")
         self.stats = StatsService(self.config, self.http)
         self.master = MasterDataService(
             self.data_dir,
@@ -257,6 +270,8 @@ class PjskGamesPlugin(Star):
             await asyncio.to_thread(self._load_characters_sync)
             await asyncio.to_thread(self._load_server_prefs_sync)
             await self.master.start()
+            if cfg_bool(self.config, "moesekai_lyrics_enabled", True):
+                self._track_task(asyncio.create_task(self.lyrics.refresh_index(force=False)))
             await asyncio.to_thread(self.assets.cleanup_caches_sync)
             self._track_task(asyncio.create_task(self._periodic_cleanup_loop()))
             self._initialized = True
@@ -496,6 +511,36 @@ class PjskGamesPlugin(Star):
             return await send_result_safe(event, event.chain_result([Comp.Plain(text + "\n"), media_comp]))
         return await send_result_safe(event, event.plain_result(text))
 
+    @staticmethod
+    def _is_existing_media(path: Optional[Path | str]) -> bool:
+        if not path:
+            return False
+        s = str(path)
+        return s.startswith(("http://", "https://")) or Path(s).is_file()
+
+    async def _try_t2i(
+        self,
+        template_name: str,
+        data: dict[str, Any],
+        *,
+        viewport_width: int = 860,
+        umo: Optional[str] = None,
+    ) -> Optional[str]:
+        if not cfg_bool(self.config, "t2i_render_enabled", True):
+            return None
+        render_fn = getattr(self, "html_render", None)
+        if not callable(render_fn):
+            return None
+        timeout = float(self.config.get("t2i_timeout_seconds", 25.0) or 25.0)
+        return await self.html_renderer.render_image(
+            render_fn,
+            template_name,
+            data,
+            viewport_width=viewport_width,
+            umo=umo,
+            timeout=timeout,
+        )
+
     async def _send_round_settlement(
         self,
         event: Any,
@@ -504,12 +549,13 @@ class PjskGamesPlugin(Star):
         result_text: str,
         *,
         auto_mode: bool = False,
-        answer_image_path: Optional[Path] = None,
+        answer_image_path: Optional[Path | str] = None,
     ) -> bool:
         official = is_official_event(event)
+        has_img = self._is_existing_media(answer_image_path)
         if auto_mode:
             msg = f"{result_text}\n（即将自动下一局，发送「退出自动模式」停止）"
-            if answer_image_path and answer_image_path.is_file() and (not official or can_send_passive(event, reserve=0)):
+            if has_img and (not official or can_send_passive(event, reserve=0)):
                 return await send_result_safe(event, event.chain_result([Comp.Plain(msg + "\n"), Comp.Image(file=str(answer_image_path))]))
             return await send_result_safe(event, event.plain_result(msg))
 
@@ -518,26 +564,35 @@ class PjskGamesPlugin(Star):
             md = f"{result_text}\n{footer}"
             plain = f"{result_text}\n{build_plain_footer(game, server)}"
             ok = await send_markdown_with_fallback(event, md, plain_fallback=plain)
-            if answer_image_path and answer_image_path.is_file() and can_send_passive(event, reserve=0):
+            if has_img and can_send_passive(event, reserve=0):
                 await send_result_safe(event, event.image_result(str(answer_image_path)))
             return ok
 
         full = f"{result_text}\n{build_plain_footer(game, server)}"
-        if answer_image_path and answer_image_path.is_file():
+        if has_img:
             return await send_result_safe(
                 event,
                 event.chain_result([Comp.Plain(full + "\n"), Comp.Image(file=str(answer_image_path))]),
             )
         return await send_result_safe(event, event.plain_result(full))
 
-    @staticmethod
-    def _cleanup_files(*paths: Optional[Path]) -> None:
+    def _cleanup_files(self, *paths: Optional[Path | str]) -> None:
+        try:
+            out_root = self.output_dir.resolve()
+        except OSError:
+            out_root = self.output_dir
         for p in paths:
-            if p is not None:
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            if p is None:
+                continue
+            s = str(p)
+            if s.startswith(("http://", "https://")):
+                continue
+            try:
+                fp = Path(s)
+                if fp.resolve().is_relative_to(out_root):
+                    fp.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
 
     # ---------- 通用多局自动模式状态机 ----------
 
@@ -660,7 +715,21 @@ class PjskGamesPlugin(Star):
             )
             jackets = [r[0] if isinstance(r, tuple) else None for r in jk_results]
             try:
-                options_path = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
+                opt_data = await asyncio.to_thread(
+                    self.html_renderer.build_options_data,
+                    options,
+                    jackets,
+                    title="猜歌选项",
+                    subtitle=f"{SERVER_LABELS[srv]}题库 · 根据音频片段选择曲目",
+                    tag="猜歌",
+                    mode_label=mode_label if mode_label != "普通" else "",
+                    colophon="PJSK 娱乐 · 猜歌",
+                )
+                options_path = await self._try_t2i(
+                    "options_card.html", opt_data, viewport_width=860, umo=sid
+                )
+                if not options_path:
+                    options_path = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
                 clip_path = await asyncio.wait_for(clip_task, timeout=60.0)
             except Exception:
                 if not clip_task.done():
@@ -1073,6 +1142,8 @@ class PjskGamesPlugin(Star):
 
             target: Optional[dict[str, Any]] = None
             snippet: list[tuple[str, str]] = []
+            lyric_source = "moesekai"
+            use_moe = cfg_bool(self.config, "moesekai_lyrics_enabled", True)
             tried: set[int] = set()
             for _ in range(5):
                 cands = [s for s in pool if int(s["id"]) not in tried]
@@ -1080,11 +1151,11 @@ class PjskGamesPlugin(Star):
                     break
                 cand = self._pick_avoiding_recent(sid, "lyrics", cands)
                 tried.add(int(cand["id"]))
-                pairs = await asyncio.to_thread(
-                    self.lyrics.get_pairs_sync,
+                pairs, src, _ = await self.lyrics.fetch_pairs_with_source(
                     int(cand["id"]),
                     song_title=str(cand.get("title") or ""),
                     song_cn=str(cand.get("cn") or ""),
+                    use_moesekai=use_moe,
                 )
                 if len(pairs) >= 2:
                     snippet = select_snippet_pairs(
@@ -1094,9 +1165,11 @@ class PjskGamesPlugin(Star):
                         song_cn=str(cand.get("cn") or ""),
                     )
                     target = cand
+                    lyric_source = src
                     break
             if target is None or not snippet:
                 return {"ok": False, "reason": "歌词加载失败，请稍后重试"}
+            credit_text = MOESEKAI_ATTRIBUTION_TEXT if lyric_source == "moesekai" else "歌词来源：本地备用歌词库"
 
             distractor_pool = [s for s in all_songs if int(s["id"]) != int(target["id"])]
             options = [target] + random.sample(distractor_pool, min(9, len(distractor_pool)))
@@ -1110,14 +1183,36 @@ class PjskGamesPlugin(Star):
             )
             jackets = [r[0] if isinstance(r, tuple) else None for r in jk_results]
             try:
-                options_path = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
+                opt_data = await asyncio.to_thread(
+                    self.html_renderer.build_options_data,
+                    options,
+                    jackets,
+                    title="歌词猜曲选项",
+                    subtitle=f"{SERVER_LABELS[srv]}题库 · 根据歌词片段选择曲目",
+                    tag="歌词猜曲",
+                    colophon="PJSK 娱乐 · 歌词猜曲",
+                )
+                options_path = await self._try_t2i(
+                    "options_card.html", opt_data, viewport_width=860, umo=sid
+                )
+                if not options_path:
+                    options_path = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
             finally:
                 for jk in jackets:
                     if jk is not None:
                         jk.close()
 
             if display_mode == "image":
-                lyrics_img = await asyncio.to_thread(self.render.render_lyrics_card_sync, snippet)
+                lyrics_img = await self._try_t2i(
+                    "lyrics_card.html",
+                    self.html_renderer.build_lyrics_data(snippet, credit_text=credit_text),
+                    viewport_width=860,
+                    umo=sid,
+                )
+                if not lyrics_img:
+                    lyrics_img = await asyncio.to_thread(
+                        self.render.render_lyrics_card_sync, snippet, credit_text=credit_text
+                    )
 
             fb_tip = "\n（国服题库暂未就绪，已临时切换日服）" if fell_back else ""
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
@@ -1128,7 +1223,7 @@ class PjskGamesPlugin(Star):
                 f"限时 {timeout} 秒，可发编号 1-{len(options)} 或直接发歌名{at_hint}"
             )
             if display_mode == "text" or lyrics_img is None:
-                intro = f"{intro}\n\n{format_snippet_text(snippet)}"
+                intro = f"{intro}\n\n{format_snippet_text(snippet, credit_text=credit_text)}"
             else:
                 await send_result_safe(event, event.image_result(str(lyrics_img)))
             if not options_path:
@@ -1378,12 +1473,19 @@ class PjskGamesPlugin(Star):
                         controller.stop()
                     return
 
-                bp = await asyncio.to_thread(
-                    self.render.render_wordle_board_sync,
+                wd_data = self.html_renderer.build_wordle_data(
                     game.rows,
                     max_guesses=max_g,
                     server_label=SERVER_LABELS[srv],
                 )
+                bp = await self._try_t2i("wordle_card.html", wd_data, viewport_width=1010, umo=sid)
+                if not bp:
+                    bp = await asyncio.to_thread(
+                        self.render.render_wordle_board_sync,
+                        game.rows,
+                        max_guesses=max_g,
+                        server_label=SERVER_LABELS[srv],
+                    )
                 board_paths.append(bp)
                 if not official or can_send_passive(ev, reserve=0):
                     await send_result_safe(ev, ev.image_result(str(bp)))
@@ -1421,13 +1523,21 @@ class PjskGamesPlugin(Star):
                 await asyncio.to_thread(self.db.record_round_results, "wordle", records, group_id=get_group_id(event))
 
             reveal = compare_songs(target, target, close_days=close_days, close_bpm=close_bpm, close_master=close_master)
-            final_bp = await asyncio.to_thread(
-                self.render.render_wordle_board_sync,
+            rv_data = self.html_renderer.build_wordle_data(
                 game.rows,
                 max_guesses=max_g,
                 reveal_row=reveal,
                 server_label=SERVER_LABELS[srv],
             )
+            final_bp = await self._try_t2i("wordle_card.html", rv_data, viewport_width=1010, umo=sid)
+            if not final_bp:
+                final_bp = await asyncio.to_thread(
+                    self.render.render_wordle_board_sync,
+                    game.rows,
+                    max_guesses=max_g,
+                    reveal_row=reveal,
+                    server_label=SERVER_LABELS[srv],
+                )
             board_paths.append(final_bp)
 
             res_info = {"winners": winners, "quit_round": quit_round, "timed_out": timed_out}
@@ -2167,7 +2277,12 @@ class PjskGamesPlugin(Star):
         limit = cfg_int(self.config, "ranking_display_count", 20, min_val=5, max_val=100)
         bl = normalize_id_set(self.config.get("blacklist", []))
         rows = await asyncio.to_thread(self.db.get_ranking, game, limit, group_id=gid, blacklist=bl)
-        path = await asyncio.to_thread(self.render.render_ranking_sync, game, rows, is_group=is_group)
+        rk_data = self.html_renderer.build_ranking_data(game, rows, is_group=is_group)
+        path = await self._try_t2i(
+            "ranking_card.html", rk_data, viewport_width=860, umo=get_normalized_session_id(event)
+        )
+        if not path:
+            path = await asyncio.to_thread(self.render.render_ranking_sync, game, rows, is_group=is_group)
         try:
             yield event.image_result(str(path))
         finally:
@@ -2237,7 +2352,10 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         srv = self._server_for_session(sid)
-        path = await asyncio.to_thread(self.render.render_help_sync, SERVER_LABELS[srv])
+        hlp_data = self.html_renderer.build_help_data(SERVER_LABELS[srv])
+        path = await self._try_t2i("help_card.html", hlp_data, viewport_width=860, umo=sid)
+        if not path:
+            path = await asyncio.to_thread(self.render.render_help_sync, SERVER_LABELS[srv])
         try:
             yield event.image_result(str(path))
         finally:
@@ -2245,13 +2363,16 @@ class PjskGamesPlugin(Star):
 
     @command("查看统计", alias=("mode_stats", "题型统计"))
     async def cmd_mode_stats(self, event: AstrMessageEvent):
-        ok, msg, _, _, _ = await self._guard_common(event)
+        ok, msg, sid, _, _ = await self._guard_common(event)
         if not ok:
             if msg:
                 yield event.plain_result(msg)
             return
         stats = await asyncio.to_thread(self.db.get_song_mode_stats)
-        path = await asyncio.to_thread(self.render.render_mode_stats_sync, stats)
+        ms_data = self.html_renderer.build_mode_stats_data(stats)
+        path = await self._try_t2i("mode_stats_card.html", ms_data, viewport_width=860, umo=sid)
+        if not path:
+            path = await asyncio.to_thread(self.render.render_mode_stats_sync, stats)
         try:
             yield event.image_result(str(path))
         finally:
@@ -2273,6 +2394,8 @@ class PjskGamesPlugin(Star):
             return
         yield event.plain_result("正在刷新 PJSK 统一题库与歌词索引，请稍候…")
         await asyncio.to_thread(self.lyrics.scan)
+        if cfg_bool(self.config, "moesekai_lyrics_enabled", True):
+            await self.lyrics.refresh_index(force=True)
         res = await self.master.refresh_if_stale(force=True)
         st = res.get("status") or {}
         jp = st.get(SERVER_JP, {})
@@ -2282,7 +2405,7 @@ class PjskGamesPlugin(Star):
             f"刷新{'完成' if res.get('ok') else '结束（有异常）'}：\n"
             f"• 日服：{jp.get('songs', 0)} 首 / {jp.get('cards', 0)} 卡（{jp.get('version', 'unknown')}）\n"
             f"• 国服：{sc.get('songs', 0)} 首 / {sc.get('cards', 0)} 卡（{sc.get('version', 'unknown')}）\n"
-            f"• 本地歌词：{len(self.lyrics.available_ids)} 首{err_tip}"
+            f"• 歌词库：Moesekai {self.lyrics.moesekai_count} 首 / 本地兜底 {self.lyrics.local_count} 首{err_tip}"
         )
 
     @command("pjsk题库状态")
@@ -2298,7 +2421,7 @@ class PjskGamesPlugin(Star):
             f"📦 PJSK 统一题库状态\n"
             f"• 日服：{jp['songs']} 首 / {jp['cards']} 卡（版本 {jp['version']}）\n"
             f"• 国服：{sc['songs']} 首 / {sc['cards']} 卡（版本 {sc['version']}）\n"
-            f"• 歌词库：{len(self.lyrics.available_ids)} 首 | 角色表：{len(self._characters_by_id)} 位"
+            f"• 歌词库：Moesekai {self.lyrics.moesekai_count} 首 / 本地兜底 {self.lyrics.local_count} 首 | 角色表：{len(self._characters_by_id)} 位"
         )
 
     @command("pjsk重置次数", alias=("重置猜歌次数", "resetgs", "重置猜卡面次数", "resetgl"))

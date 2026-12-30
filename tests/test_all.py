@@ -374,6 +374,167 @@ def test_master_derived_worldlink_and_empty_cn():
     assert len(s["aliases"]) == 1  # 去重成功
 
 
+def test_moesekai_lyrics_parser_v3_v4_and_attribution():
+    from astrbot_plugin_pjsk_games.services.lyrics_service import (
+        MOESEKAI_ATTRIBUTION_TEXT,
+        parse_moesekai_lyrics_doc,
+    )
+    from astrbot_plugin_pjsk_games.services.html_renderer import HtmlRenderer
+
+    doc_v4 = {
+        "version": 4,
+        "defaultTranslationEditionKey": "main",
+        "translationEditions": [
+            {
+                "key": "main",
+                "label": "默认译本",
+                "renditions": [
+                    {
+                        "renditionKey": "vocaloid",
+                        "translationCredits": {"translation": "雪莹ちゃん"},
+                        "game": {"translations": ["第一句译文", "第二句译文", "第三句译文", "第四句译文"]},
+                    }
+                ],
+            }
+        ],
+        "renditions": [
+            {
+                "key": "vocaloid",
+                "kind": "vocaloid",
+                "game": {
+                    "lines": [
+                        {"id": "1", "japanese": "一行目の歌詞"},
+                        {"id": "2", "japanese": "二行目の歌詞"},
+                        {"id": "3", "japanese": "三行目の歌詞"},
+                        {"id": "4", "japanese": "四行目の歌詞"},
+                    ]
+                },
+            }
+        ],
+    }
+    p4, credit4 = parse_moesekai_lyrics_doc(doc_v4)
+    assert len(p4) == 4 and p4[0] == ("一行目の歌詞", "第一句译文")
+    assert credit4 == "雪莹ちゃん"
+
+    doc_v3 = {
+        "version": 3,
+        "renditions": [
+            {
+                "key": "sekai",
+                "kind": "sekai",
+                "translationCredits": {"translation": "雪莹ちゃん"},
+                "game": {
+                    "lines": [
+                        {"id": "1", "japanese": "さあ 眠眠打破", "zh-CN": "来吧 灌一瓶眠眠打破"},
+                        {"id": "2", "japanese": "昼夜逆転", "zh-CN": "白天黑夜早已颠倒"},
+                        {"id": "3", "japanese": "VOX AC30w", "zh-CN": "插上VOX AC30w音箱"},
+                        {"id": "4", "japanese": "テレキャスター", "zh-CN": "Telecaster"},
+                    ]
+                },
+            }
+        ],
+    }
+    p3, credit3 = parse_moesekai_lyrics_doc(doc_v3)
+    assert len(p3) == 4 and p3[0][1] == "来吧 灌一瓶眠眠打破"
+    assert credit3 == "雪莹ちゃん"
+
+    # exact_projection v4 兜底
+    doc_v4_proj = {
+        "version": 4,
+        "defaultTranslationEditionKey": "main",
+        "translationEditions": [
+            {
+                "key": "main",
+                "renditions": [
+                    {
+                        "renditionKey": "sekai",
+                        "translationCredits": {"translation": "雪莹ちゃん"},
+                        "full": {"translations": ["全1", "全2", "全3", "全4", "全5"]},
+                    }
+                ],
+            }
+        ],
+        "renditions": [
+            {
+                "key": "sekai",
+                "kind": "sekai",
+                "relation": {"kind": "exact_projection", "lineIds": ["l2", "l3", "l4", "l5"]},
+                "full": {"lines": [{"id": f"l{i}", "japanese": f"日{i}"} for i in range(1, 6)]},
+                "game": {"lines": [{"id": f"l{i}", "japanese": f"日{i}"} for i in range(2, 6)]},
+            }
+        ],
+    }
+    pp, _ = parse_moesekai_lyrics_doc(doc_v4_proj)
+    assert pp == [("日2", "全2"), ("日3", "全3"), ("日4", "全4"), ("日5", "全5")]
+
+    hr = HtmlRenderer(PLUGIN_DIR / "templates")
+    html = hr.render_html("lyrics_card.html", hr.build_lyrics_data(p3, credit_text=MOESEKAI_ATTRIBUTION_TEXT))
+    assert "Moesekai" in html and "雪莹ちゃん" in html
+
+
+@pytest.mark.asyncio
+async def test_moesekai_lyrics_service_cache_and_fallback(tmp_path: Path):
+    from astrbot_plugin_pjsk_games.services.lyrics_service import LyricsService
+
+    calls = []
+
+    class _FakeHttp:
+        async def get_json_bytes_and_obj(self, url, **kw):
+            calls.append(url)
+            if url.endswith("/index.json"):
+                obj = {"version": 3, "songs": [{"musicId": 1, "revision": 7, "state": "complete"}]}
+                return json.dumps(obj).encode("utf-8"), obj
+            if "music_1.json" in url:
+                obj = {
+                    "version": 3,
+                    "renditions": [
+                        {
+                            "key": "vocaloid",
+                            "kind": "vocaloid",
+                            "translationCredits": {"translation": "雪莹ちゃん"},
+                            "game": {"lines": [{"id": str(i), "japanese": f"歌詞{i}", "zh-CN": f"翻译{i}"} for i in range(4)]},
+                        }
+                    ],
+                }
+                return json.dumps(obj).encode("utf-8"), obj
+            return None, None
+
+    lsvc = LyricsService(PLUGIN_DIR / "resources" / "lyrics", cache_dir=tmp_path / "lcache", http=_FakeHttp())
+    assert await lsvc.refresh_index(force=True) == 1
+    assert lsvc.moesekai_count == 1
+    assert 1 in lsvc.available_ids
+    pairs, src, cred = await lsvc.fetch_pairs_with_source(1)
+    assert src == "moesekai" and cred == "雪莹ちゃん" and len(pairs) == 4
+    assert (tmp_path / "lcache" / "music_1_r7.json").is_file()
+    # 不在 Moesekai 索引中的歌曲平滑回退本地 LRC
+    lpairs, lsrc, _ = await lsvc.fetch_pairs_with_source(484)
+    assert lsrc == "local" and len(lpairs) >= 5
+
+
+def test_html_renderer_templates_and_escaping():
+    from astrbot_plugin_pjsk_games.services.html_renderer import HtmlRenderer
+    hr = HtmlRenderer(PLUGIN_DIR / "templates")
+    evil = {"id": 1, "title": "{{ 7*7 }}", "cn": "{% if 1 %}<script>{% endif %}", "category": "虚拟歌手"}
+    h_opt = hr.render_html("options_card.html", hr.build_options_data([evil], [None]))
+    assert "{{" not in h_opt and "{%" not in h_opt and "<script>" not in h_opt
+    assert "&#123;" in h_opt
+    h_lyr = hr.render_html("lyrics_card.html", hr.build_lyrics_data([("こんにちは", "你好")]))
+    assert "歌词线索" in h_lyr
+    h_rnk = hr.render_html("ranking_card.html", hr.build_ranking_data("song", [{"user_id": "a"*32, "display_name": "测试", "score": 10, "attempts": 5, "correct_attempts": 4}]))
+    assert "未绑QQ" not in h_rnk and "aaaa…AAAA" not in h_rnk and "aaaa…aaaa" in h_rnk
+    h_rnk_e = hr.render_html("ranking_card.html", hr.build_ranking_data("wordle", []))
+    assert "暂无上榜记录" in h_rnk_e
+    h_wrd = hr.render_html("wordle_card.html", hr.build_wordle_data([compare_songs(
+        {"id": 1, "title": "A", "cn": "", "publishedAt": "2020-09-30", "newlyWritten": False, "category": "虚拟歌手", "composer": "kz", "bpm": 150, "master": 26, "append": True},
+        {"id": 1, "title": "A", "cn": "", "publishedAt": "2020-09-30", "newlyWritten": False, "category": "虚拟歌手", "composer": "kz", "bpm": 150, "master": 26, "append": True},
+    )], max_guesses=12, server_label="国服"))
+    assert "完全一致" in h_wrd and "目标更大" in h_wrd
+    h_hlp = hr.render_html("help_card.html", hr.build_help_data("国服"))
+    assert "绑定QQ" not in h_hlp
+    h_ms = hr.render_html("mode_stats_card.html", hr.build_mode_stats_data([{"mode": "普通", "total_attempts": 10, "correct_attempts": 7}]))
+    assert "70.0%" in h_ms
+
+
 def test_no_conflicting_commands_in_pjsk_games_main():
     src = (PLUGIN_DIR / "main.py").read_text("utf-8")
     # 确认裸「退出」不再作为全局指令别名注册

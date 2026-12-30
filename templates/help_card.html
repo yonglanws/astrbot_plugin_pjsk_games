@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=860">
+  <title>PJSK 娱乐指南</title>
+  <style>
+    :root {
+      --accent: {{ theme.accent }};
+      --accent-dark: {{ theme.accent_dark }};
+      --accent-soft: {{ theme.accent_soft }};
+      --accent-ink: {{ theme.accent_ink }};
+      --paper: {{ theme.paper }};
+      --paper-alt: {{ theme.paper_alt }};
+      --canvas: {{ theme.canvas }};
+      --ink: {{ theme.ink }};
+      --muted: {{ theme.muted }};
+      --subtle: {{ theme.subtle }};
+      --line: {{ theme.line }};
+      --tone-bg: {{ theme.tone_bg }};
+      --tone-fg: {{ theme.tone_fg }};
+    }
+    {% include "_base.css.html" %}
+  </style>
+</head>
+<body>
+  <article class="card">
+    <div class="top-stripe"></div>
+
+    <header class="head">
+      <div class="mast">
+        <div class="mast-left">
+          <span class="ip-mark">{{ theme.name }}</span>
+          <span class="groups-text">猜歌 · 猜卡面 · 猜曲绘 · 歌词猜曲 · Wordle</span>
+        </div>
+        <div class="mast-right">
+          <span class="case-code">当前：{{ server_label }}</span>
+          <span class="tone-tag">指令指南</span>
+        </div>
+      </div>
+
+      <div class="title-wrap">
+        <h1 class="title">PJSK 五合一娱乐指南</h1>
+        <div class="meta-line">
+          <span>全部指令支持 / 前缀 · 五款游戏共用题库与战绩</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="seam"></div>
+
+    <section class="help-sec">
+      <div class="eyebrow">开始游戏</div>
+      <div class="help-row">
+        <span class="help-label">听歌猜曲</span>
+        <div class="help-chips">
+          <span class="chip accent">猜歌</span>
+          <span class="chip">猜歌 2倍速</span>
+          <span class="chip">猜歌 倒放</span>
+          <span class="chip">猜歌 随机</span>
+          <span class="chip">自动猜歌</span>
+        </div>
+      </div>
+      <div class="help-row">
+        <span class="help-label">卡面与曲绘</span>
+        <div class="help-chips">
+          <span class="chip accent">猜卡面</span>
+          <span class="chip">自动猜卡面</span>
+          <span class="chip accent">猜曲绘</span>
+          <span class="chip">自动猜曲绘</span>
+        </div>
+      </div>
+      <div class="help-row">
+        <span class="help-label">歌词与推理</span>
+        <div class="help-chips">
+          <span class="chip accent">歌词猜曲</span>
+          <span class="chip">自动歌词猜曲</span>
+          <span class="chip accent">wordle</span>
+          <span class="chip">自动wordle</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="help-sec">
+      <div class="eyebrow">局内操作</div>
+      <div class="help-row">
+        <span class="help-label">作答方式</span>
+        <span>猜歌 / 歌词猜曲支持发编号或歌名别名；官机群聊需 @机器人 作答</span>
+      </div>
+      <div class="help-row">
+        <span class="help-label">退出控制</span>
+        <div class="help-chips">
+          <span class="chip">退出本局</span>
+          <span>结束当前回合</span>
+          <span class="chip">退出自动模式</span>
+          <span>停止自动续局</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="help-sec" style="padding-bottom: 20px;">
+      <div class="eyebrow">题库 · 分数 · 排行</div>
+      <div class="help-row">
+        <span class="help-label">题库切换</span>
+        <div class="help-chips">
+          <span class="chip">切换国服题库</span>
+          <span class="chip">切换日服题库</span>
+          <span>（五款同步生效）</span>
+        </div>
+      </div>
+      <div class="help-row">
+        <span class="help-label">查询战绩</span>
+        <div class="help-chips">
+          <span class="chip">pjsk分数</span>
+          <span class="chip">猜歌/猜卡面/猜曲绘/歌词猜曲/wordle分数</span>
+          <span class="chip">查看统计</span>
+        </div>
+      </div>
+      <div class="help-row">
+        <span class="help-label">排行榜</span>
+        <div class="help-chips">
+          <span class="chip">各游戏名+排行榜</span>
+          <span class="chip">群猜歌排行榜</span>
+          <span class="chip">群wordle排行榜</span>
+          <span class="chip">自定义名称 [昵称]</span>
+        </div>
+      </div>
+    </section>
+
+    <footer class="cmd-bar">
+      <div class="cmd-items">
+        <span><code>pjsk题库状态</code> 查看题库数量</span>
+        <span><code>pjsk帮助</code> 再次查看</span>
+      </div>
+      <span class="colophon">PJSK 娱乐 · 指令指南</span>
+    </footer>
+  </article>
+</body>
+</html>
