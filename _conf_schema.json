@@ -1,0 +1,402 @@
+{
+  "default_server": {
+    "description": "默认题库服务器",
+    "type": "string",
+    "options": [
+      "jp",
+      "sc"
+    ],
+    "default": "jp",
+    "hint": "jp=日服题库（haruki-sekai-master），sc=国服题库（haruki-sekai-sc-master）。群内切服指令会同时作用于五款 PJSK 游戏。"
+  },
+  "update_interval_hours": {
+    "description": "题库自动更新间隔（小时）",
+    "type": "int",
+    "default": 24,
+    "hint": "后台每 30 分钟轻量探测版本号；未更新时不会重复下载大文件。"
+  },
+  "jp_resource_url_base": {
+    "description": "日服资源服务器根地址",
+    "type": "string",
+    "default": "https://storage.exmeaning.com/sekai-jp-assets",
+    "hint": "日服音频、曲绘与卡面资源根地址，末尾不要加 /。"
+  },
+  "sc_resource_url_base": {
+    "description": "国服资源服务器根地址",
+    "type": "string",
+    "default": "https://storage.exmeaning.com/sekai-cn-assets",
+    "hint": "国服音频、曲绘与卡面资源根地址，末尾不要加 /。"
+  },
+  "shared_masterdata_dir": {
+    "description": "共享本地 MasterData 目录（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "留空则使用本插件独立 masterdata 目录（五款游戏已自动共享一份）。"
+  },
+  "jacket_cache_max_mb": {
+    "description": "曲绘磁盘缓存上限（MB）",
+    "type": "int",
+    "default": 300,
+    "hint": "超过后按 LRU 淘汰到 80%。设为 0 表示不限制。"
+  },
+  "card_cache_max_mb": {
+    "description": "卡面磁盘缓存上限（MB）",
+    "type": "int",
+    "default": 250,
+    "hint": "超过后按 LRU 淘汰到 80%。设为 0 表示不限制。"
+  },
+  "connect_link_template": {
+    "description": "官机指令连接 markdown 模板",
+    "type": "string",
+    "default": "<qqbot-cmd-input text=\"{encoded_command}\" show=\"{encoded_name}\" />",
+    "hint": "仅 QQ 官方机器人使用。可用占位符：{name}/{command}/{self_id}/{encoded_name}/{encoded_command}。留空则退回纯文本。"
+  },
+  "quick_entries": {
+    "description": "结算快捷入口列表（仅官机）",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [
+      "猜歌",
+      "猜卡面",
+      "猜曲绘",
+      "歌词猜曲",
+      "Wordle"
+    ],
+    "hint": "结算消息底部显示的快捷指令入口，留空则不显示。"
+  },
+  "answer_timeout": {
+    "description": "每轮答题时长（秒）",
+    "type": "int",
+    "default": 30,
+    "hint": "猜歌 / 猜卡面 / 猜曲绘 / 歌词猜曲每轮的答题时长。"
+  },
+  "daily_play_limit": {
+    "description": "每位玩家每日开局次数上限",
+    "type": "int",
+    "default": -1,
+    "hint": "设为 -1 表示无限制。默认各游戏各自独立计数。"
+  },
+  "daily_limit_per_game": {
+    "description": "各游戏独立计算每日次数",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后五款 PJSK 游戏各自计算每日开局次数；关闭则共享。"
+  },
+  "game_cooldown_seconds": {
+    "description": "同会话两局间冷却时间（秒）",
+    "type": "int",
+    "default": 0,
+    "hint": "设为 0 表示无冷却。仅在正常结束或有效开局后触发。"
+  },
+  "max_guess_attempts": {
+    "description": "每轮全局最大猜测次数",
+    "type": "int",
+    "default": 10,
+    "hint": "设为 0 或 -1 表示不限制。"
+  },
+  "max_guesses_per_user": {
+    "description": "每轮每位玩家最大作答次数（猜歌/歌词）",
+    "type": "int",
+    "default": 2,
+    "hint": "控制单名玩家在猜歌与歌词猜曲中每轮可猜次数。"
+  },
+  "bonus_time_after_first_answer": {
+    "description": "首位答对后的奖励窗口（秒）",
+    "type": "int",
+    "default": 5,
+    "hint": "首位玩家答对后，其他玩家在此时间内答对也能得分；0 为仅首位得分。"
+  },
+  "end_game_after_bonus_time": {
+    "description": "奖励窗口结束后立即结算",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后在奖励窗口结束时立刻公布答案。"
+  },
+  "ranking_display_count": {
+    "description": "排行榜显示人数",
+    "type": "int",
+    "default": 20,
+    "hint": "排行榜图片默认展示前多少名（建议 10-50）。"
+  },
+  "super_users": {
+    "description": "管理员用户 ID 列表",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "hint": "支持 QQ 号或官机 openid（不区分大小写）。同时兼容 AstrBot 原生管理员。"
+  },
+  "blacklist": {
+    "description": "黑名单用户 ID 列表",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "hint": "支持 QQ 号或官机 openid（不区分大小写）。"
+  },
+  "group_whitelist": {
+    "description": "群聊白名单",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "hint": "留空允许所有群；配置后仅白名单群可用（私聊/C2C 默认放行）。"
+  },
+  "whitelist_reject_message": {
+    "description": "非白名单群提示",
+    "type": "string",
+    "default": "⚠️由于部分群聊使用频率过大导致bot经常被风控，现已限制其他群聊的娱乐功能使用，请移步至mzkbot的娱乐功能专群1098198311游玩",
+    "hint": "留空则静默忽略。"
+  },
+  "debug_mode": {
+    "description": "调试模式",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后开局立即公布答案（自动模式下会自动阻止死循环）。"
+  },
+  "wrong_answer_feedback": {
+    "description": "答错即时简短提示",
+    "type": "bool",
+    "default": true,
+    "hint": "普通 QQ 群答错或超限给出简短提示；QQ 官机自动跳过以节省被动回复额度。"
+  },
+  "clip_duration_seconds": {
+    "description": "猜歌音频片段时长（秒）",
+    "type": "int",
+    "default": 10,
+    "hint": "发送给玩家的猜歌音频片段长度。"
+  },
+  "random_mode_decay_factor": {
+    "description": "随机猜歌权重衰减",
+    "type": "float",
+    "default": 0.75,
+    "hint": "高难效果组合的抽中权重衰减系数。"
+  },
+  "stats_server_url": {
+    "description": "猜歌远程统计服务地址（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "留空则仅使用本地 SQLite 统计（查看统计自动回退本地数据）。"
+  },
+  "stats_server_api_key": {
+    "description": "猜歌远程统计 API Key（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "配合 stats_server_url 使用；留空则禁用上报。"
+  },
+  "lyrics_display_mode": {
+    "description": "歌词猜曲展示模式",
+    "type": "string",
+    "options": [
+      "image",
+      "text"
+    ],
+    "default": "image",
+    "hint": "image=渲染歌词卡片图片；text=纯文本（带原文/译文标注）。"
+  },
+  "lyrics_max_attempts_total": {
+    "description": "歌词猜曲每轮总作答上限",
+    "type": "int",
+    "default": 6,
+    "hint": "本轮所有玩家合计最多作答次数。"
+  },
+  "jacket_matching_mode": {
+    "description": "猜曲绘答案匹配模式",
+    "type": "string",
+    "options": [
+      "permissive",
+      "strict"
+    ],
+    "default": "permissive",
+    "hint": "permissive=保留短缩写与半截标题宽松容错（仅排除精确命中其他曲名的情况）；strict=严格长度与相似度阈值。"
+  },
+  "wordle_max_guesses": {
+    "description": "Wordle 最大猜测次数",
+    "type": "int",
+    "default": 12,
+    "hint": "运行时限制在 1-20 之间。"
+  },
+  "wordle_idle_timeout_seconds": {
+    "description": "Wordle 无操作超时（秒）",
+    "type": "int",
+    "default": 3000,
+    "hint": "长时间无人猜测自动结算。"
+  },
+  "wordle_auto_next_delay_seconds": {
+    "description": "Wordle 自动模式局间延迟（秒）",
+    "type": "int",
+    "default": 0,
+    "hint": "自动 Wordle 每局结束后的等待秒数。"
+  },
+  "wordle_close_days": {
+    "description": "Wordle 上线时间接近阈值（天）",
+    "type": "int",
+    "default": 180,
+    "hint": "相差不超过此天数显示橙色。"
+  },
+  "wordle_close_bpm": {
+    "description": "Wordle BPM 接近阈值",
+    "type": "int",
+    "default": 10,
+    "hint": "相差不超过此值显示橙色。"
+  },
+  "wordle_close_master": {
+    "description": "Wordle MASTER 等级接近阈值",
+    "type": "int",
+    "default": 1,
+    "hint": "相差不超过此值显示橙色。"
+  },
+  "wordle_fuzzy_always_match": {
+    "description": "Wordle 模糊保底匹配",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后尽量匹配最接近的曲目（会先检查跨服精确命中，并拒绝过低相似度闲聊）。"
+  },
+  "card_effects": {
+    "description": "猜卡面图片效果配置",
+    "type": "object",
+    "default": {},
+    "items": {
+      "light_blur": {
+        "description": "轻度模糊",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": false, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "blur_radius": {"type": "int", "default": 30, "description": "模糊半径"}
+        }
+      },
+      "heavy_blur": {
+        "description": "重度模糊",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 2, "description": "得分"},
+          "blur_radius": {"type": "int", "default": 60, "description": "模糊半径"}
+        }
+      },
+      "shuffle_blocks_easy": {
+        "description": "分块打乱(简易)",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "block_size": {"type": "int", "default": 150, "description": "区块大小"}
+        }
+      },
+      "shuffle_blocks_hard": {
+        "description": "分块打乱(困难)",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 3, "description": "得分"},
+          "block_size": {"type": "int", "default": 95, "description": "区块大小"}
+        }
+      },
+      "horizontal_slice": {
+        "description": "横向切割",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": false, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "slice_count": {"type": "int", "default": 40, "description": "切割数量"}
+        }
+      },
+      "vertical_slice": {
+        "description": "纵向切割",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": false, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "slice_count": {"type": "int", "default": 58, "description": "切割数量"}
+        }
+      },
+      "crop_area": {
+        "description": "截取区域",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 2, "description": "得分"},
+          "crop_ratio": {"type": "float", "default": 0.3, "description": "截取比例"}
+        }
+      },
+      "two_strips": {
+        "description": "两长条截取",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 2, "description": "得分"}
+        }
+      },
+      "three_strips": {
+        "description": "三长条截取",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": false, "description": "启用"},
+          "difficulty": {"type": "int", "default": 2, "description": "得分"}
+        }
+      }
+    }
+  },
+  "jacket_effects": {
+    "description": "猜曲绘图片效果配置",
+    "type": "object",
+    "default": {},
+    "items": {
+      "blur": {
+        "description": "模糊",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "blur_radius": {"type": "int", "default": 35, "description": "模糊半径"}
+        }
+      },
+      "random_crop": {
+        "description": "随机裁切",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "crop_ratio": {"type": "float", "default": 0.3, "description": "裁切比例"}
+        }
+      },
+      "shuffle_blocks_easy": {
+        "description": "分块打乱(简易)",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 1, "description": "得分"},
+          "block_size": {"type": "int", "default": 70, "description": "区块大小"}
+        }
+      },
+      "shuffle_blocks_hard": {
+        "description": "分块打乱(困难)",
+        "type": "object",
+        "default": {},
+        "items": {
+          "enabled": {"type": "bool", "default": true, "description": "启用"},
+          "difficulty": {"type": "int", "default": 3, "description": "得分"},
+          "block_size": {"type": "int", "default": 40, "description": "区块大小"}
+        }
+      }
+    }
+  }
+}

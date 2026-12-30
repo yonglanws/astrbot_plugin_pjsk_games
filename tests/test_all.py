@@ -1,0 +1,429 @@
+"""astrbot_plugin_pjsk_games 综合测试套件：迁移、核心服务、防冲突、QQ 官机与端到端校验。"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import sqlite3
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+PLUGIN_DIR = Path(__file__).resolve().parent.parent
+PKG_PARENT = PLUGIN_DIR.parent
+if str(PKG_PARENT) not in sys.path:
+    sys.path.insert(0, str(PKG_PARENT))
+
+from astrbot_plugin_pjsk_games.binding_adapter import BindingAdapter
+from astrbot_plugin_pjsk_games.services.asset_service import AssetService
+from astrbot_plugin_pjsk_games.services.common import (
+    QQ_OFFICIAL_PASSIVE_LIMIT,
+    SessionLockRegistry,
+    can_send_passive,
+    escape_markdown_inline,
+    expand_slash_aliases,
+    is_group_allowed,
+    mask_user_id,
+    normalize_text,
+    send_markdown_with_fallback,
+)
+from astrbot_plugin_pjsk_games.services.db_service import DatabaseService
+from astrbot_plugin_pjsk_games.services.effect_service import apply_effect_sync, choose_effect
+from astrbot_plugin_pjsk_games.services.lyrics_service import (
+    LyricsService,
+    decode_lrc_bytes,
+    format_snippet_text,
+    parse_lrc_pairs,
+    select_snippet_pairs,
+)
+from astrbot_plugin_pjsk_games.services.master_data_service import (
+    MasterDataService,
+    _build_derived_songs_sync,
+)
+from astrbot_plugin_pjsk_games.services.migrate_legacy import migrate_all_legacy
+from astrbot_plugin_pjsk_games.services.render_service import RenderService
+from astrbot_plugin_pjsk_games.services.wordle_service import (
+    SongMatcher,
+    WordleGame,
+    check_song_answer_text,
+    compare_songs,
+    score_for_guess_count,
+)
+
+
+def _create_legacy_dbs(root: Path) -> None:
+    def _mk(rel: str, sqls: list[str]) -> None:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(str(p))
+        for s in sqls:
+            c.execute(s)
+        c.commit()
+        c.close()
+
+    _mk(
+        "pjsk_guess_song/guess_song_data.db",
+        [
+            "CREATE TABLE account_bindings (official_platform TEXT, official_user_id TEXT, qq_user_id TEXT, bound_at TEXT, PRIMARY KEY (official_platform, official_user_id))",
+            "INSERT INTO account_bindings VALUES ('qq_official', 'AAAA' || '0000000000000000000000000000', '10001', '2026-01-01')",
+            "CREATE TABLE mode_stats (mode TEXT PRIMARY KEY, total_attempts INTEGER, correct_attempts INTEGER)",
+            "INSERT INTO mode_stats VALUES ('普通', 10, 7)",
+            "CREATE TABLE user_stats (user_id TEXT, user_name TEXT, platform_name TEXT, score INTEGER, attempts INTEGER, correct_attempts INTEGER, last_played_date TEXT, daily_games_played INTEGER, last_listen_date TEXT, daily_listen_songs INTEGER, group_scores TEXT, correct_streak INTEGER, max_correct_streak INTEGER, group_daily_plays TEXT, PRIMARY KEY (user_id, platform_name))",
+            "INSERT INTO user_stats VALUES ('10001', '一歌', 'aiocqhttp', 25, 30, 20, '2026-12-30', 3, '', 0, '{\"g1\": 15}', 2, 5, '{}')",
+        ],
+    )
+    _mk(
+        "pjsk_guess_card/guess_card_data.db",
+        [
+            "CREATE TABLE account_bindings (official_platform TEXT, official_user_id TEXT, qq_user_id TEXT, bound_at TEXT, PRIMARY KEY (official_platform, official_user_id))",
+            "INSERT INTO account_bindings VALUES ('qq_official', 'AAAA' || '0000000000000000000000000000', '10001', '2026-01-01')",
+            "CREATE TABLE user_stats (user_id TEXT, user_name TEXT, custom_name TEXT, score INTEGER, attempts INTEGER, correct_attempts INTEGER, last_play_date TEXT, daily_plays INTEGER, platform_name TEXT, PRIMARY KEY (user_id, platform_name))",
+            "INSERT INTO user_stats VALUES ('10001', '一歌', 'Leo一歌', 40, 25, 22, '2026-12-30', 2, 'aiocqhttp')",
+        ],
+    )
+    _mk(
+        "astrbot_plugin_pjsk_guess_jacket/guess_jacket_data.db",
+        [
+            "CREATE TABLE jacket_account_bindings (official_platform TEXT, official_user_id TEXT, qq_user_id TEXT, bound_at TEXT, PRIMARY KEY (official_platform, official_user_id))",
+            "CREATE TABLE jacket_user_stats (user_id TEXT, user_name TEXT, custom_name TEXT, platform_name TEXT, score INTEGER, attempts INTEGER, correct_attempts INTEGER, last_play_date TEXT, daily_plays INTEGER, PRIMARY KEY (user_id, platform_name))",
+            "INSERT INTO jacket_user_stats VALUES ('10001', '一歌', '旧昵称', 'aiocqhttp', 12, 15, 10, '2026-12-30', 1)",
+        ],
+    )
+    _mk(
+        "astrbot_plugin_pjsk_guess_lyrics/guess_lyrics_data.db",
+        [
+            "CREATE TABLE account_bindings (official_platform TEXT, official_user_id TEXT, qq_user_id TEXT, bound_at TEXT, PRIMARY KEY (official_platform, official_user_id))",
+            "CREATE TABLE user_stats (user_id TEXT, user_name TEXT, custom_name TEXT, score INTEGER, attempts INTEGER, correct_attempts INTEGER, last_play_date TEXT, daily_plays INTEGER, platform_name TEXT, PRIMARY KEY (user_id, platform_name))",
+            "INSERT INTO user_stats VALUES ('20002', '咲希', '咲希酱', 8, 9, 8, '2026-12-30', 1, 'aiocqhttp')",
+        ],
+    )
+    _mk(
+        "pjsk_wordle/wordle.db",
+        [
+            "CREATE TABLE account_bindings (official_platform TEXT, official_user_id TEXT, qq_user_id TEXT, bound_at TEXT, PRIMARY KEY (official_platform, official_user_id))",
+            "CREATE TABLE user_stats (user_id TEXT, user_name TEXT, platform_name TEXT, score INTEGER, games INTEGER, wins INTEGER, sum_guesses INTEGER, best_guesses INTEGER, group_scores TEXT, PRIMARY KEY (user_id, platform_name))",
+            "INSERT INTO user_stats VALUES ('10001', '一歌', 'aiocqhttp', 11, 4, 3, 14, 3, '{\"g1\": 11}')",
+        ],
+    )
+    (root / "pjsk_guess_song" / "session_servers.json").write_text('{"g1":"sc","g2":"jp"}', encoding="utf-8")
+    (root / "astrbot_plugin_pjsk_guess_jacket" / "session_servers.json").write_text('{"g1":"jp","g3":"sc"}', encoding="utf-8")
+
+
+def test_lossless_five_db_migration_and_idempotency(tmp_path: Path):
+    _create_legacy_dbs(tmp_path)
+    target = tmp_path / "pjsk_games.db"
+    prefs = tmp_path / "session_servers.json"
+
+    res1 = migrate_all_legacy(tmp_path, target, prefs)
+    assert res1["integrity"] == "ok"
+    assert res1["bindings"] == 1
+    assert res1["mode_stats"] == 1
+    for g in ("song", "card", "jacket", "lyrics", "wordle"):
+        assert res1["games"][g]["verified"] is True
+
+    # 幂等再跑一次，不翻倍、不报错
+    res2 = migrate_all_legacy(tmp_path, target, prefs)
+    assert res2["games"]["song"]["score_sum"] == 25
+    assert res2["games"]["card"]["score_sum"] == 40
+    assert res2["games"]["jacket"]["score_sum"] == 12
+    assert res2["games"]["lyrics"]["score_sum"] == 8
+    assert res2["games"]["wordle"]["score_sum"] == 11
+
+    db = DatabaseService(target)
+    try:
+        # 自定义名称优先保留 card > jacket
+        _, cname = db.get_profile("10001", "aiocqhttp")
+        assert cname == "Leo一歌"
+        # session_servers 优先级 song > jacket
+        pobj = json.loads(prefs.read_text("utf-8"))
+        assert pobj == {"g1": "sc", "g2": "jp", "g3": "sc"}
+    finally:
+        db.close_all()
+
+
+def test_db_atomic_daily_reserve_binding_and_ranking(tmp_path: Path):
+    db = DatabaseService(tmp_path / "pjsk_games.db")
+    db.init_db()
+    try:
+        ok1, c1 = db.reserve_daily_play("u1", "aiocqhttp", "song", 2, per_game=True)
+        ok2, c2 = db.reserve_daily_play("u1", "aiocqhttp", "song", 2, per_game=True)
+        ok3, c3 = db.reserve_daily_play("u1", "aiocqhttp", "song", 2, per_game=True)
+        assert (ok1, c1) == (True, 1)
+        assert (ok2, c2) == (True, 2)
+        assert (ok3, c3) == (False, 2)
+        db.release_daily_play("u1", "aiocqhttp", "song", per_game=True)
+        ok4, c4 = db.reserve_daily_play("u1", "aiocqhttp", "song", 2, per_game=True)
+        assert (ok4, c4) == (True, 2)
+
+        # 官机与 QQ 历史合并 + 大小写无关 + 0 分不上榜
+        off1 = "a" * 32
+        off2 = "b" * 32
+        off3 = "c" * 32
+        db.record_round_results("song", [{"user_id": off1, "platform_name": "qq_official", "user_name": "Off1", "score_delta": 5, "attempts_delta": 1, "correct_delta": 1}], group_id="g1")
+        db.record_round_results("card", [{"user_id": off1, "platform_name": "qq_official", "user_name": "Off1", "score_delta": 7, "attempts_delta": 1, "correct_delta": 1}])
+        db.set_custom_name("zero_user", "aiocqhttp", "Zero", "零分测试")
+
+        ok_b1, _, _ = db.bind_official_account("qq_official", off1.upper(), "99999", force=False)
+        ok_b2, _, _ = db.bind_official_account("qq_official", off2, "99999", force=False)
+        ok_b3, msg_b3, _ = db.bind_official_account("qq_official", off3, "99999", force=False)
+        assert ok_b1 is True and ok_b2 is True and ok_b3 is False and "上限" in msg_b3
+
+        assert db.get_user_stats("99999", "aiocqhttp", "song")["score"] == 5
+        assert db.get_user_stats("99999", "aiocqhttp", "card")["score"] == 7
+        rank_rows = db.get_ranking("song", 20)
+        assert [r["user_id"] for r in rank_rows] == ["99999"]
+    finally:
+        db.close_all()
+
+
+@pytest.mark.asyncio
+async def test_binding_adapter_default_force_false(tmp_path: Path):
+    db = DatabaseService(tmp_path / "pjsk_games.db")
+    db.init_db()
+
+    class _P:
+        pass
+
+    p = _P()
+    p.db = db
+    ad = BindingAdapter(p)
+    assert (await ad.bind("qq_official", "1" * 32, "123456"))["status"] == "ok"
+    assert (await ad.bind("qq_official", "2" * 32, "123456"))["status"] == "ok"
+    assert (await ad.bind("qq_official", "3" * 32, "123456"))["status"] == "rejected"
+    assert (await ad.health())["status"] == "ok"
+    db.close_all()
+
+
+def test_lyrics_parser_fixes_real_corpus():
+    lsvc = LyricsService(PLUGIN_DIR / "resources" / "lyrics")
+    assert len(lsvc.available_ids) > 500
+    # 之前已知错位/制作人泄露的真实曲目：484 / 187 / 100
+    for mid in (484, 187, 100):
+        pairs = lsvc.get_pairs_sync(mid)
+        assert len(pairs) >= 5, f"{mid}.lrc pairs too short"
+        # 不应残留 Guitar：/ Mix：制作人行
+        for jp, zh in pairs[:5]:
+            assert "Guitar：" not in jp and "Mix：" not in jp
+    # 编码探测不应把 GBK 误判为 UTF-16
+    gbk_bytes = "测试中文歌词\n".encode("gbk")
+    assert "测试中文歌词" in decode_lrc_bytes(gbk_bytes)
+    txt = format_snippet_text([("変わらない", "不会改变")])
+    assert "原：" in txt and "译：" in txt
+    win = select_snippet_pairs([("a", "b"), ("c", "d"), ("e", "f"), ("g", "h")], count=2)
+    assert len(win) == 2
+
+
+def test_wordle_matching_forfeit_and_jacket_guard():
+    songs = [
+        {"id": 1, "title": "Tell Your World", "cn": "传达给你的世界", "aliases": ["tyw"], "publishedAt": "2020-09-30", "newlyWritten": False, "category": "虚拟歌手", "composer": "kz", "bpm": 150, "master": 26, "append": False},
+        {"id": 2, "title": "千本桜", "cn": "千本樱", "aliases": ["qb"], "publishedAt": "2020-10-01", "newlyWritten": False, "category": "虚拟歌手", "composer": "黒うさP", "bpm": 154, "master": 32, "append": True},
+    ]
+    matcher = SongMatcher(songs)
+    # 精确匹配另一首歌时，permissive 模式也绝不能误判给目标歌
+    ok, _ = check_song_answer_text(songs[0], "千本樱", matcher.exact_ids, mode="permissive")
+    assert ok is False
+    # 短缩写仍允许（尊重 guess_jacket v1.4.3）
+    ok2, _ = check_song_answer_text(songs[0], "ty", matcher.exact_ids, mode="permissive")
+    assert ok2 is True
+    # strict 模式拒绝过短子串
+    ok3, _ = check_song_answer_text(songs[0], "ty", matcher.exact_ids, mode="strict")
+    assert ok3 is False
+
+    # forfeit 不覆盖终局 win / fail
+    g = WordleGame(target=songs[0], server="jp", max_guesses=1)
+    st, _ = g.submit_guess(songs[1])
+    assert st == "fail"
+    assert g.forfeit("quit") is False
+    assert g.end_reason == "fail"
+    assert score_for_guess_count(1, 12) == 4
+
+
+def test_effects_and_render_smoke(tmp_path: Path):
+    src = Image.new("RGB", (1200, 900), (120, 160, 210))
+    for eff in ("heavy_blur", "shuffle_blocks_easy", "horizontal_slice", "vertical_slice", "crop_area", "two_strips", "three_strips"):
+        out = apply_effect_sync(src, eff, {})
+        assert out.size[0] > 0 and out.size[1] > 0
+        out.close()
+    src.close()
+
+    rs = RenderService(PLUGIN_DIR / "resources", tmp_path / "out")
+    opts = [{"id": 1, "title": "Tell Your World", "cn": "", "category": "虚拟歌手"}] * 10
+    p1 = rs.render_song_options_sync(opts, [None] * 10)
+    assert p1.is_file()
+    p2 = rs.render_lyrics_card_sync([("こんにちは", "你好"), ("世界", "世界")])
+    assert p2.is_file()
+    p3 = rs.render_ranking_sync("song", [{"user_id": "a" * 32, "display_name": "测试🎉", "score": 10, "attempts": 5, "correct_attempts": 4, "is_unbound_official": True}])
+    assert p3.is_file()
+    p4 = rs.render_wordle_board_sync([], max_guesses=12)
+    assert p4.is_file()
+    p5 = rs.render_help_sync("国服")
+    assert p5.is_file()
+    p6 = rs.render_mode_stats_sync([{"mode": "普通", "total_attempts": 10, "correct_attempts": 6}])
+    assert p6.is_file()
+
+
+def test_common_security_and_official_helpers():
+    assert mask_user_id("A" * 32) == "AAAA…AAAA"
+    assert mask_user_id("123456") == "123456"
+    esc = escape_markdown_inline('<qqbot-cmd-input text="x" /> *abc*')
+    assert "<" not in esc and ">" not in esc and "*" not in esc
+    # 群白名单放行私聊
+    class _PrivEv:
+        def get_group_id(self):
+            return ""
+    assert is_group_allowed(_PrivEv(), {"group_whitelist": ["12345"]}) is True
+    # 确认没有裸全局「退出」别名冲突逻辑（只检查工具函数展开）
+    aliases = expand_slash_aliases("退出自动模式", ("停止自动猜歌",))
+    assert "/退出自动模式" in aliases and "退出" not in aliases
+
+
+def test_master_derived_worldlink_and_empty_cn():
+    songs = _build_derived_songs_sync(
+        "jp",
+        [{"id": 10, "title": "UntranslatedSong", "assetbundleName": "jk_10", "publishedAt": 1700000000000, "categories": ["original"], "fillerSec": 1.5}],
+        [{"musicId": 10, "musicDifficulty": "master", "playLevel": 31}, {"musicId": 10, "musicDifficulty": "append", "playLevel": 33}],
+        [{"musicId": 10, "assetbundleName": "vs_0010", "musicVocalType": "sekai", "characters": [{"characterType": "game_character", "characterId": 1}]}],
+        [],
+        [{"id": 99, "eventType": "world_bloom", "name": "World Link"}],
+        [{"eventId": 99, "musicId": 10}],
+        {"UntranslatedSong": "UntranslatedSong"},
+        {10: ["us", "US"]},
+        {10: 185},
+    )
+    assert len(songs) == 1
+    s = songs[0]
+    assert s["cn"] == ""  # 未翻译时不重复填原名
+    assert s["category"] == "WorldLink"
+    assert s["append"] is True and s["master"] == 31 and s["bpm"] == 185
+    assert s["fillerSec"] == 1.5
+    assert len(s["aliases"]) == 1  # 去重成功
+
+
+def test_no_conflicting_commands_in_pjsk_games_main():
+    src = (PLUGIN_DIR / "main.py").read_text("utf-8")
+    # 确认裸「退出」不再作为全局指令别名注册
+    assert '"退出",' not in src
+    assert 'alias=("退出",' not in src
+    # 确认不存在两个 @command("刷新本地数据")
+    assert src.count('"pjsk刷新题库"') == 1
+    assert src.count('"刷新本地数据"') == 1
+
+
+@pytest.mark.asyncio
+async def test_pjsk_games_plugin_lifecycle_and_official_fallback(tmp_path: Path, monkeypatch):
+    from astrbot_plugin_pjsk_games import main as pjsk_main
+    from astrbot_plugin_pjsk_games.services.common import send_markdown_with_fallback
+
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    plugin = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "super_users": ["admin1"]})
+    # 禁用在线拉取以免测试触网
+    async def _noop_refresh(force=False):
+        return {"ok": True, "updated": False, "errors": [], "status": plugin.master.get_status_summary()}
+    monkeypatch.setattr(plugin.master, "refresh_if_stale", _noop_refresh)
+    await plugin.initialize()
+    try:
+        assert plugin.master.get_song_count("jp") > 0
+        assert plugin.master.get_card_count("jp") > 0
+        assert len(plugin._characters_by_id) >= 26
+        assert plugin.binding_adapter.plugin_name == "astrbot_plugin_pjsk_games"
+        assert (await plugin.binding_adapter.health())["status"] == "ok"
+
+        # 验证官机 markdown 发送失败时自动降级纯文本且累加被动回复计数
+        sent_msgs = []
+        class _FakeOfficialEvent:
+            unified_msg_origin = "qq_official:GroupMessage:g1"
+            message_obj = types.SimpleNamespace(self_id="bot123", message=[])
+            def __init__(self):
+                self._extra = {}
+            def get_platform_name(self):
+                return "qq_official"
+            def get_group_id(self):
+                return "g1"
+            def get_sender_id(self):
+                return "A" * 32
+            def get_extra(self, k):
+                return self._extra.get(k)
+            def set_extra(self, k, v):
+                self._extra[k] = v
+            def make_result(self):
+                class _R:
+                    chain = []
+                    def use_markdown(self, flag):
+                        self.md = flag
+                return _R()
+            def plain_result(self, text):
+                return ("plain", text)
+            async def send(self, res):
+                if getattr(res, "md", False):
+                    raise RuntimeError("no markdown permission")
+                sent_msgs.append(res)
+
+        ev = _FakeOfficialEvent()
+        ok = await send_markdown_with_fallback(ev, '你好 <qqbot-cmd-input text="x" show="点击" />')
+        assert ok is True
+        assert sent_msgs == [("plain", "你好 [点击]")]
+        assert ev.get_extra("_passive_sends_used") == 1
+    finally:
+        await plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_master_data_checked_at_vs_updated_at_and_partial_alias(tmp_path: Path):
+    class _FakeHttp:
+        async def fetch_github_json(self, repo, rel_path, **kw):
+            if "current_version.json" in rel_path:
+                return b'{"dataVersion":"7.2.0.51"}', {"dataVersion": "7.2.0.51"}, "raw"
+            raise AssertionError(f"Should not re-download {rel_path} when version matches!")
+
+        async def get_json_bytes_and_obj(self, url, **kw):
+            return None, None
+
+        async def get_bytes(self, url, **kw):
+            return None
+
+    res_dir = tmp_path / "res"
+    res_dir.mkdir()
+    mds = MasterDataService(tmp_path, res_dir, {"update_interval_hours": 24}, _FakeHttp())
+    mds._songs["jp"] = [{"id": 1, "title": "Song1"}]
+    mds._cards["jp"] = [{"id": 100, "characterId": 1}]
+    mds._songs["sc"] = [{"id": 1, "title": "Song1"}]
+    mds._cards["sc"] = [{"id": 100, "characterId": 1}]
+    mds._aliases = {1: ["旧别名"]}
+    mds._translations = {"Song1": "歌1"}
+    mds._bpms = {1: 140}
+    mds._meta = {
+        "extras": {
+            "translation": {"updated_at": 9999999999.0},
+            "alias": {"updated_at": 1.0, "haruki_full_at": 1.0},
+            "bpm": {"updated_at": 9999999999.0},
+        },
+        "servers": {
+            "jp": {"data_version": "7.2.0.51", "version": "7.2.0.51", "updated_at": 12345.0, "checked_at": 1.0, "derived_rule": 10},
+            "sc": {"data_version": "7.2.0.51", "version": "7.2.0.51", "updated_at": 12345.0, "checked_at": 1.0, "derived_rule": 10},
+        },
+    }
+    res = await mds.refresh_if_stale(force=False)
+    assert res["ok"] is True
+    assert res["updated"] is False
+    # updated_at 未变，checked_at 已推进
+    assert mds._meta["servers"]["jp"]["updated_at"] == 12345.0
+    assert mds._meta["servers"]["jp"]["checked_at"] > 100000.0
+    # 远端别名失败时旧别名完好保留
+    assert mds._aliases[1] == ["旧别名"]
+
+
+@pytest.mark.asyncio
+async def test_session_lock_registry_no_evict_while_held():
+    reg = SessionLockRegistry(max_idle=64)
+    lk = reg.acquire_ref("hot")
+    await lk.acquire()
+    for i in range(80):
+        x = reg.acquire_ref(f"s{i}")
+        reg.release_ref(f"s{i}", x)
+    assert reg.get("hot") is lk
+    lk.release()
+    reg.release_ref("hot", lk)

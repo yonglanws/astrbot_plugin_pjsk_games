@@ -1,0 +1,6 @@
+Pillow>=9.0.0
+pilmoji
+aiohttp>=3.8
+aiosqlite
+pydub
+emoji<2.0.0,>=1.0.0
