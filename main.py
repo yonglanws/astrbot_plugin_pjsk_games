@@ -619,7 +619,7 @@ class PjskGamesPlugin(Star):
         official = is_official_event(event)
         has_img = self._is_existing_media(answer_image_path)
         if auto_mode:
-            msg = f"{result_text}\n（即将续局，发「退出自动模式」停）"
+            msg = f"{result_text}\n马上开下一局，发「退出自动模式」可以停"
             if has_img and (not official or can_send_passive(event, reserve=0)):
                 return await send_result_safe(event, event.chain_result([Comp.Plain(msg + "\n"), Comp.Image(file=str(answer_image_path))]))
             return await send_result_safe(event, event.plain_result(msg))
@@ -679,13 +679,13 @@ class PjskGamesPlugin(Star):
                 await send_result_safe(event, event.plain_result(msg))
             return
         if cfg_bool(self.config, "debug_mode", False):
-            await send_result_safe(event, event.plain_result("调试模式下不支持自动模式"))
+            await send_result_safe(event, event.plain_result("调试模式下不能开自动模式"))
             return
         if sid in self._auto_sessions:
-            await send_result_safe(event, event.plain_result(f"已在自动{GAME_LABELS.get(self._auto_sessions[sid], '')}中，发「退出自动模式」停止"))
+            await send_result_safe(event, event.plain_result(f"正在自动{GAME_LABELS.get(self._auto_sessions[sid], '')}中，发「退出自动模式」可以停"))
             return
         if sid in self._active_sessions:
-            await send_result_safe(event, event.plain_result("当前有进行中的对局，请先结束"))
+            await send_result_safe(event, event.plain_result("当前已有对局在进行，请先结束"))
             return
 
         stop_ev = asyncio.Event()
@@ -717,7 +717,7 @@ class PjskGamesPlugin(Star):
                 else:
                     consecutive_empty = 0
                 if consecutive_empty >= 3:
-                    await send_result_safe(event, event.plain_result(f"连续 3 局无人作答，已退出自动{GAME_LABELS[game]}"))
+                    await send_result_safe(event, event.plain_result(f"连续 3 局没人作答，已退出自动{GAME_LABELS[game]}"))
                     break
                 if stop_ev.is_set():
                     break
@@ -759,7 +759,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "当前有正在进行的游戏"}
                 ok_cd, rem = self._check_cooldown(sid, skip=auto_mode)
                 if not ok_cd:
-                    await send_result_safe(event, event.plain_result(f"冷却中，{rem} 秒后再试"))
+                    await send_result_safe(event, event.plain_result(f"冷却中，请 {rem} 秒后再试"))
                     return {"ok": False, "reason": "冷却中"}
                 ok_lim, cur_cnt = await asyncio.to_thread(
                     self.db.reserve_daily_play, starter_uid, starter_plat, "song", daily_limit, per_game=per_game
@@ -824,10 +824,11 @@ class PjskGamesPlugin(Star):
                 return {"ok": False, "reason": "音频片段生成失败，请稍后重试"}
 
             # 发送音频与选项图（选项图渲染失败时自动降级为纯文本编号清单）
-            fb_tip = "（暂用日服）" if fell_back else ""
+            fb_tip = "暂用日服" if fell_back else ""
+            srv_desc = f"{SERVER_LABELS[srv]}，{fb_tip}" if fb_tip else SERVER_LABELS[srv]
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
             per_user_max = cfg_int(self.config, "max_guesses_per_user", 2, min_val=1, max_val=10)
-            intro = f"🎵 猜歌（{mode_label}·{score_val}分）{SERVER_LABELS[srv]}{fb_tip}｜{timeout}秒｜限{per_user_max}次"
+            intro = f"猜歌（{srv_desc}，{mode_label}，{score_val} 分），{timeout} 秒，每人 {per_user_max} 次"
             if not options_path:
                 opt_lines = [f"{i}. {o.get('cn') or o.get('title')}" for i, o in enumerate(options, 1)]
                 intro += "\n\n" + "\n".join(opt_lines)
@@ -895,11 +896,9 @@ class PjskGamesPlugin(Star):
             t_orig = str(target.get("title") or "").strip()
             name_disp = f"{t_cn} ({t_orig})" if t_cn and t_cn != t_orig else t_orig
             meta_line = self._format_song_meta(target)
-            lines = [self._format_round_header(result_info, f"正确答案：{ans_idx}. {name_disp}")]
+            lines = [self._format_round_header(result_info, f"{ans_idx}. {name_disp}", score_val=score_val)]
             if meta_line:
                 lines.append(meta_line)
-            if result_info["winners"]:
-                lines.append("答对：" + "、".join(f"{w['name']}(+{score_val})" for w in result_info["winners"]))
             await self._send_round_settlement(event, "song", srv, "\n".join(lines), auto_mode=auto_mode, answer_image_path=answer_path)
             round_ok = True
             return {"ok": True, "no_answer": result_info["no_answer"]}
@@ -939,7 +938,7 @@ class PjskGamesPlugin(Star):
                 if not is_test:
                     ok_cd, rem = self._check_cooldown(sid, skip=auto_mode)
                     if not ok_cd:
-                        await send_result_safe(event, event.plain_result(f"冷却中，{rem} 秒后再试"))
+                        await send_result_safe(event, event.plain_result(f"冷却中，请 {rem} 秒后再试"))
                         return {"ok": False, "reason": "冷却中"}
                     ok_lim, _ = await asyncio.to_thread(
                         self.db.reserve_daily_play, starter_uid, starter_plat, "card", daily_limit, per_game=per_game
@@ -988,16 +987,17 @@ class PjskGamesPlugin(Star):
             target_cid = int(chosen_card["characterId"])
             char_info = self._characters_by_id.get(target_cid, {})
             char_name = str(char_info.get("fullNameChinese") or char_info.get("fullName") or f"角色{target_cid}")
-            eff_label = EFFECT_LABELS.get(effect_name, effect_name)
-            fb_tip = "（暂用日服）" if fell_back else ""
+            eff_label = self._clean_effect_label(EFFECT_LABELS.get(effect_name, effect_name))
+            fb_tip = "暂用日服" if fell_back else ""
+            srv_desc = f"{SERVER_LABELS[srv]}，{fb_tip}" if fb_tip else SERVER_LABELS[srv]
             hint_parts = []
             if random.random() < 0.5:
                 hint_parts.append("花后" if trained else "花前")
             if random.random() < 0.5:
                 hint_parts.append("四星" if chosen_card.get("rarity") == "rarity_4" else "三星")
-            hint_str = "｜" + "/".join(hint_parts) if hint_parts else ""
+            hint_str = "，" + " / ".join(hint_parts) if hint_parts else ""
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
-            intro = f"🃏 猜卡面{'[测试]' if is_test else ''}（{eff_label}·{score_val}分）{SERVER_LABELS[srv]}{fb_tip}｜{timeout}秒{hint_str}"
+            intro = f"猜卡面{'测试' if is_test else ''}（{srv_desc}，{eff_label}，{score_val} 分），{timeout} 秒{hint_str}"
             sent = await self._send_round_intro(
                 event, "card", srv, intro,
                 auto_mode=auto_mode,
@@ -1027,10 +1027,8 @@ class PjskGamesPlugin(Star):
             rarity_tag = "4★" if chosen_card.get("rarity") == "rarity_4" else ("3★" if chosen_card.get("rarity") == "rarity_3" else "")
             prefix = str(chosen_card.get("prefix") or "").strip()
             detail_parts = [p for p in (prefix, rarity_tag, state_tag) if p]
-            ans_line = f"正确答案：{char_name}（{' · '.join(detail_parts)}）"
-            lines = [self._format_round_header(result_info, ans_line)]
-            if result_info["winners"]:
-                lines.append("答对：" + "、".join(f"{w['name']}(+{score_val})" for w in result_info["winners"]))
+            ans_line = f"{char_name}（{' · '.join(detail_parts)}）"
+            lines = [self._format_round_header(result_info, ans_line, score_val=score_val)]
             await self._send_round_settlement(event, "card", srv, "\n".join(lines), auto_mode=auto_mode, answer_image_path=ans_path)
             round_ok = True
             return {"ok": True, "no_answer": result_info["no_answer"]}
@@ -1067,7 +1065,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "当前有正在进行的游戏"}
                 ok_cd, rem = self._check_cooldown(sid, skip=auto_mode)
                 if not ok_cd:
-                    await send_result_safe(event, event.plain_result(f"冷却中，{rem} 秒后再试"))
+                    await send_result_safe(event, event.plain_result(f"冷却中，请 {rem} 秒后再试"))
                     return {"ok": False, "reason": "冷却中"}
                 ok_lim, _ = await asyncio.to_thread(
                     self.db.reserve_daily_play, starter_uid, starter_plat, "jacket", daily_limit, per_game=per_game
@@ -1110,10 +1108,11 @@ class PjskGamesPlugin(Star):
             finally:
                 jk_img.close()
 
-            eff_label = EFFECT_LABELS.get(effect_name, effect_name)
-            fb_tip = "（暂用日服）" if fell_back else ""
+            eff_label = self._clean_effect_label(EFFECT_LABELS.get(effect_name, effect_name))
+            fb_tip = "暂用日服" if fell_back else ""
+            srv_desc = f"{SERVER_LABELS[srv]}，{fb_tip}" if fb_tip else SERVER_LABELS[srv]
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
-            intro = f"🖼️ 猜曲绘（{eff_label}·{score_val}分）{SERVER_LABELS[srv]}{fb_tip}｜{timeout}秒"
+            intro = f"猜曲绘（{srv_desc}，{eff_label}，{score_val} 分），{timeout} 秒"
             sent = await self._send_round_intro(
                 event, "jacket", srv, intro,
                 auto_mode=auto_mode,
@@ -1146,11 +1145,9 @@ class PjskGamesPlugin(Star):
                 await asyncio.to_thread(self.db.record_round_results, "jacket", result_info["records"], group_id=get_group_id(event))
 
             meta_line = self._format_song_meta(chosen_song)
-            lines = [self._format_round_header(result_info, f"正确答案：{name_disp}")]
+            lines = [self._format_round_header(result_info, name_disp, score_val=score_val)]
             if meta_line:
                 lines.append(meta_line)
-            if result_info["winners"]:
-                lines.append("答对：" + "、".join(f"{w['name']}(+{score_val})" for w in result_info["winners"]))
             await self._send_round_settlement(event, "jacket", srv, "\n".join(lines), auto_mode=auto_mode, answer_image_path=ans_path)
             round_ok = True
             return {"ok": True, "no_answer": result_info["no_answer"]}
@@ -1188,7 +1185,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "当前有正在进行的游戏"}
                 ok_cd, rem = self._check_cooldown(sid, skip=auto_mode)
                 if not ok_cd:
-                    await send_result_safe(event, event.plain_result(f"冷却中，{rem} 秒后再试"))
+                    await send_result_safe(event, event.plain_result(f"冷却中，请 {rem} 秒后再试"))
                     return {"ok": False, "reason": "冷却中"}
                 ok_lim, _ = await asyncio.to_thread(
                     self.db.reserve_daily_play, starter_uid, starter_plat, "lyrics", daily_limit, per_game=per_game
@@ -1300,10 +1297,11 @@ class PjskGamesPlugin(Star):
                 _build_lyrics_card(),
             )
 
-            fb_tip = "（暂用日服）" if fell_back else ""
+            fb_tip = "暂用日服" if fell_back else ""
+            srv_desc = f"{SERVER_LABELS[srv]}，{fb_tip}" if fb_tip else SERVER_LABELS[srv]
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
             per_user_max = cfg_int(self.config, "max_guesses_per_user", 2, min_val=1, max_val=10)
-            intro = f"📜 歌词猜曲 · {SERVER_LABELS[srv]}{fb_tip}｜{timeout}秒"
+            intro = f"歌词猜曲（{srv_desc}），{timeout} 秒，每人 {per_user_max} 次"
             if display_mode == "text" or lyrics_img is None:
                 intro = f"{intro}\n\n{format_snippet_text(snippet, credit_text=credit_text)}"
             else:
@@ -1350,11 +1348,9 @@ class PjskGamesPlugin(Star):
                     ans_jk.close()
 
             meta_line = self._format_song_meta(target, include_bpm=False)
-            lines = [self._format_round_header(result_info, f"正确答案：{ans_idx}. {name_disp}")]
+            lines = [self._format_round_header(result_info, f"{ans_idx}. {name_disp}", score_val=1)]
             if meta_line:
                 lines.append(meta_line)
-            if result_info["winners"]:
-                lines.append("答对：" + "、".join(f"{w['name']}(+1)" for w in result_info["winners"]))
             await self._send_round_settlement(event, "lyrics", srv, "\n".join(lines), auto_mode=auto_mode, answer_image_path=answer_path)
             round_ok = True
             return {"ok": True, "no_answer": result_info["no_answer"]}
@@ -1390,7 +1386,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "当前有正在进行的游戏"}
                 ok_cd, rem = self._check_cooldown(sid, skip=auto_mode)
                 if not ok_cd:
-                    await send_result_safe(event, event.plain_result(f"冷却中，{rem} 秒后再试"))
+                    await send_result_safe(event, event.plain_result(f"冷却中，请 {rem} 秒后再试"))
                     return {"ok": False, "reason": "冷却中"}
                 ok_lim, _ = await asyncio.to_thread(
                     self.db.reserve_daily_play, starter_uid, starter_plat, "wordle", daily_limit, per_game=per_game
@@ -1444,8 +1440,9 @@ class PjskGamesPlugin(Star):
             if init_bp:
                 board_paths.append(init_bp)
 
-            fb_tip = "（暂用日服）" if fell_back else ""
-            intro = f"🟩 Wordle · {SERVER_LABELS[srv]}{fb_tip}｜{max_g}次"
+            fb_tip = "暂用日服" if fell_back else ""
+            srv_desc = f"{SERVER_LABELS[srv]}，{fb_tip}" if fb_tip else SERVER_LABELS[srv]
+            intro = f"Wordle（{srv_desc}），共 {max_g} 次机会"
             if not await self._send_round_intro(
                 event,
                 "wordle",
@@ -1490,14 +1487,14 @@ class PjskGamesPlugin(Star):
                         stop_ev = self._auto_stop_events.get(sid)
                         if stop_ev:
                             stop_ev.set()
-                        await send_result_safe(ev, ev.plain_result("已停止自动 Wordle，本局结束后停止"))
+                        await send_result_safe(ev, ev.plain_result("已停止自动 Wordle，这局结束后不再续局"))
                     return
                 if cleaned in QUIT_COMPAT_WORDS:
                     if sid in self._auto_sessions:
                         stop_ev = self._auto_stop_events.get(sid)
                         if stop_ev:
                             stop_ev.set()
-                        await send_result_safe(ev, ev.plain_result("已停止自动 Wordle，本局结束后停止"))
+                        await send_result_safe(ev, ev.plain_result("已停止自动 Wordle，这局结束后不再续局"))
                         return
                     if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
                         if game.forfeit("quit"):
@@ -1529,21 +1526,21 @@ class PjskGamesPlugin(Star):
                     if other_hit is not None:
                         await send_result_safe(
                             ev,
-                            ev.plain_result(f"「{other_hit.get('cn') or other_hit.get('title')}」仅在{SERVER_LABELS[other_srv]}题库，请换一首"),
+                            ev.plain_result(f"「{other_hit.get('cn') or other_hit.get('title')}」只在{SERVER_LABELS[other_srv]}题库里，换一首{SERVER_LABELS[srv]}的吧"),
                         )
                         return
                 if guess_song is None:
                     guess_song, sim = await asyncio.to_thread(matcher.find, cleaned, always_match=always_match)
                     if guess_song is None:
                         if want_wrong_fb:
-                            await send_result_safe(ev, ev.plain_result("未找到该曲目，未扣次数"))
+                            await send_result_safe(ev, ev.plain_result("没找到这首歌，不计次数"))
                         return
 
                 async with lock:
                     status, _ = game.submit_guess(guess_song)
                 if status == "duplicate":
                     if want_wrong_fb:
-                        await send_result_safe(ev, ev.plain_result("这首歌猜过了，未扣次数"))
+                        await send_result_safe(ev, ev.plain_result("这首歌已经猜过了，不计次数"))
                     return
                 if status == "finished":
                     return
@@ -1597,7 +1594,7 @@ class PjskGamesPlugin(Star):
                     await self.qq_buttons.send_text(
                         self.context,
                         ev,
-                        f"第 {game.guess_count}/{max_g} 步",
+                        f"第 {game.guess_count}/{max_g} 次",
                         round_intro_buttons(auto_mode=auto_mode, game="wordle"),
                     )
                 if status == "fail":
@@ -1652,12 +1649,11 @@ class PjskGamesPlugin(Star):
             board_paths.append(final_bp)
 
             res_info = {"winners": winners, "quit_round": quit_round, "timed_out": timed_out}
-            lines = [self._format_round_header(res_info, f"正确答案：{name_disp}（{game.guess_count}/{max_g}步）")]
+            wordle_ans = f"{name_disp}，第 {game.guess_count}/{max_g} 次猜中" if winners else name_disp
+            lines = [self._format_round_header(res_info, wordle_ans, score_val=score_val)]
             w_meta = self._format_song_meta(target, include_date=True)
             if w_meta:
                 lines.append(w_meta)
-            if winners:
-                lines.append("答对：" + "、".join(f"{w['name']}(+{score_val})" for w in winners))
             await self._send_round_settlement(event, "wordle", srv, "\n".join(lines), auto_mode=auto_mode, answer_image_path=final_bp)
             round_ok = True
             return {"ok": True, "no_answer": not participants}
@@ -1673,6 +1669,10 @@ class PjskGamesPlugin(Star):
     # ---------- 通用等待器（选项题 / 角色题 / 曲绘文本题） ----------
 
     @staticmethod
+    def _clean_effect_label(label: str) -> str:
+        return label.replace("(", "·").replace(")", "").replace("（", "·").replace("）", "")
+
+    @staticmethod
     def _format_song_meta(song: dict[str, Any], *, include_bpm: bool = True, include_date: bool = False) -> str:
         parts: list[str] = []
         cat = str(song.get("category") or "").strip()
@@ -1680,7 +1680,7 @@ class PjskGamesPlugin(Star):
         if cat and cat != "未知":
             parts.append(cat)
         if comp and comp != "未知":
-            parts.append(f"曲: {comp}")
+            parts.append(comp)
         if include_bpm and int(song.get("bpm") or 0) > 0:
             parts.append(f"BPM {int(song['bpm'])}")
         if int(song.get("master") or 0) > 0:
@@ -1691,17 +1691,22 @@ class PjskGamesPlugin(Star):
         return " · ".join(parts)
 
     @staticmethod
-    def _format_round_header(result_info: dict[str, Any], answer_line: str) -> str:
+    def _format_round_header(result_info: dict[str, Any], answer_line: str, *, score_val: int = 0) -> str:
         ans = answer_line.replace("正确答案：", "", 1)
-        if result_info.get("winners"):
-            return f"🎉 答案：{ans}"
+        winners = result_info.get("winners") or []
+        if winners:
+            names = "、".join(w["name"] for w in winners)
+            if score_val > 0:
+                bonus = f"+{score_val} 分" if len(winners) == 1 else f"每人 +{score_val} 分"
+                return f"{names}答对了（{bonus}）\n答案是 {ans}"
+            return f"{names}答对了\n答案是 {ans}"
         if result_info.get("quit_round"):
-            return f"⏹️ 已结束｜答案：{ans}"
+            return f"本局已结束，答案是 {ans}"
         if result_info.get("timed_out"):
-            return f"⏰ 时间到｜答案：{ans}"
+            return f"时间到了，答案是 {ans}"
         if result_info.get("max_wrong_reached"):
-            return f"❌ 已达上限｜答案：{ans}"
-        return f"🎮 答案：{ans}"
+            return f"没人答对，答案是 {ans}"
+        return f"答案是 {ans}"
 
     async def _wait_options_round(
         self,
@@ -1759,7 +1764,7 @@ class PjskGamesPlugin(Star):
                 stop_ev = self._auto_stop_events.get(sid)
                 if stop_ev:
                     stop_ev.set()
-                await send_result_safe(ev, ev.plain_result(f"已停止自动{GAME_LABELS[game]}，本局结束后停止"))
+                await send_result_safe(ev, ev.plain_result(f"已停止自动{GAME_LABELS[game]}，这局结束后不再续局"))
                 return
             if cleaned in QUIT_ROUND_WORDS or cleaned in QUIT_COMPAT_WORDS:
                 if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
@@ -1775,7 +1780,7 @@ class PjskGamesPlugin(Star):
                     chosen_idx = val
                 else:
                     if want_wrong_fb and first_win_time is None:
-                        await send_result_safe(ev, ev.plain_result(f"请输入 1-{max_opt}"))
+                        await send_result_safe(ev, ev.plain_result(f"请输入 1 到 {max_opt} 之间的编号"))
                     return
             else:
                 # 仅在明显命中某个选项标题/别名时才认作作答
@@ -1804,7 +1809,7 @@ class PjskGamesPlugin(Star):
             cnt = user_attempts.get(key, 0)
             if cnt >= per_user_max:
                 if want_wrong_fb and first_win_time is None:
-                    await send_result_safe(ev, ev.plain_result(f"{uname}，本轮 {per_user_max} 次已用完"))
+                    await send_result_safe(ev, ev.plain_result(f"{uname}，你本轮的 {per_user_max} 次机会已用完"))
                 return
             user_attempts[key] = cnt + 1
 
@@ -1835,7 +1840,8 @@ class PjskGamesPlugin(Star):
             user_wrong_recorded.add(key)
             if want_wrong_fb and first_win_time is None:
                 rem = max(0, per_user_max - user_attempts[key])
-                await send_result_safe(ev, ev.plain_result(f"❌ 不对（剩 {rem} 次）"))
+                rem_tip = f"还剩 {rem} 次" if rem > 0 else "次数用完了"
+                await send_result_safe(ev, ev.plain_result(f"没猜对，{rem_tip}"))
             if max_total > 0 and first_win_time is None and total_wrong >= max_total:
                 max_wrong_reached = True
                 controller.stop()
@@ -1917,7 +1923,7 @@ class PjskGamesPlugin(Star):
                 stop_ev = self._auto_stop_events.get(sid)
                 if stop_ev:
                     stop_ev.set()
-                await send_result_safe(ev, ev.plain_result("已停止自动猜卡面，本局结束后停止"))
+                await send_result_safe(ev, ev.plain_result("已停止自动猜卡面，这局结束后不再续局"))
                 return
             if cleaned in QUIT_ROUND_WORDS or cleaned in QUIT_COMPAT_WORDS:
                 if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
@@ -1944,7 +1950,7 @@ class PjskGamesPlugin(Star):
             used = user_guess_counts.get(key, 0)
             if used >= per_user_cap:
                 if want_wrong_fb and first_win_time is None:
-                    await send_result_safe(ev, ev.plain_result(f"{uname}，本轮 {per_user_cap} 次已用完"))
+                    await send_result_safe(ev, ev.plain_result(f"{uname}，你本轮的 {per_user_cap} 次机会已用完"))
                 return
             user_guess_counts[key] = used + 1
 
@@ -1975,7 +1981,8 @@ class PjskGamesPlugin(Star):
             guessed_label = str(guessed_info.get("fullNameChinese") or guessed_info.get("fullName") or cleaned)
             if want_wrong_fb and first_win_time is None:
                 rem = max(0, per_user_cap - user_guess_counts[key])
-                await send_result_safe(ev, ev.plain_result(f"❌ 不是「{guessed_label}」（剩 {rem} 次）"))
+                rem_tip = f"还剩 {rem} 次" if rem > 0 else "次数用完了"
+                await send_result_safe(ev, ev.plain_result(f"不是「{guessed_label}」，{rem_tip}"))
             if key not in user_wrong_burned:
                 user_wrong_burned.add(key)
                 total_attempts += 1
@@ -2059,7 +2066,7 @@ class PjskGamesPlugin(Star):
                 stop_ev = self._auto_stop_events.get(sid)
                 if stop_ev:
                     stop_ev.set()
-                await send_result_safe(ev, ev.plain_result("已停止自动猜曲绘，本局结束后停止"))
+                await send_result_safe(ev, ev.plain_result("已停止自动猜曲绘，这局结束后不再续局"))
                 return
             if cleaned in QUIT_ROUND_WORDS or cleaned in QUIT_COMPAT_WORDS:
                 if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
@@ -2109,8 +2116,8 @@ class PjskGamesPlugin(Star):
                     cat = str(target_song.get("category") or "").strip()
                     if wrong_msgs >= 3 and not hint_sent and cat and cat != "未知":
                         hint_sent = True
-                        hint_line = f"\n💡 小提示：乐曲分类是「{cat}」"
-                    await send_result_safe(ev, ev.plain_result(f"❌ 不是《{cleaned}》{hint_line}"))
+                        hint_line = f"\n提示：乐曲分类是「{cat}」"
+                    await send_result_safe(ev, ev.plain_result(f"不是《{cleaned}》{hint_line}"))
                 if key not in user_wrong_burned:
                     user_wrong_burned.add(key)
                     total_attempts += 1
@@ -2205,7 +2212,7 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         if not is_event_super_user(event, self.config, resolved_user_id=uid):
-            yield event.plain_result("只有管理员才能使用测试猜卡。")
+            yield event.plain_result("仅管理员可用")
             return
         parts = strip_command_prefix(str(getattr(event, "message_str", "") or "")).split(maxsplit=1)
         eff = parts[1].strip() if len(parts) > 1 else ""
@@ -2266,12 +2273,12 @@ class PjskGamesPlugin(Star):
             return
         game = self._auto_sessions.get(sid)
         if not game:
-            yield event.plain_result("当前没有正在运行的自动模式。")
+            yield event.plain_result("当前没有开启自动模式")
             return
         ev = self._auto_stop_events.get(sid)
         if ev is not None:
             ev.set()
-        yield event.plain_result(f"已停止自动{GAME_LABELS.get(game, '')}，本局结束后停止")
+        yield event.plain_result(f"已停止自动{GAME_LABELS.get(game, '')}，这局结束后不再续局")
 
     # 统一题库切换（五款游戏同步生效）
     @command(
@@ -2297,17 +2304,17 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         if sid in self._active_sessions:
-            yield event.plain_result("对局进行中，结束后再切服")
+            yield event.plain_result("对局进行中，结束后再切换题库")
             return
         await self._save_server_prefs(sid, target)
         cnt = self.master.get_song_count(target)
         cards_cnt = self.master.get_card_count(target)
         ver = self.master.get_server_version(target)
         if cnt == 0:
-            yield event.plain_result(f"已将本会话题库切换为{SERVER_LABELS[target]}，但该服题库尚未加载完成，开局时将临时回退日服。")
+            yield event.plain_result(f"已切换到{SERVER_LABELS[target]}，该服题库还在加载，暂时先用日服")
             return
         yield event.plain_result(
-            f"已切换为{SERVER_LABELS[target]}题库（五款 PJSK 游戏同步生效）：{cnt} 首曲目 / {cards_cnt} 张卡（版本 {ver}）。"
+            f"已切换到{SERVER_LABELS[target]}（五款共用）：{cnt} 首歌，{cards_cnt} 张卡（版本 {ver}）"
         )
 
     # 分数查询
@@ -2321,15 +2328,16 @@ class PjskGamesPlugin(Star):
         all_s = await asyncio.to_thread(self.db.get_all_user_scores, uid, plat)
         _, cname = await asyncio.to_thread(self.db.get_profile, uid, plat)
         title = cname or self._display_sender_name(event)
-        lines = [f"📊 {title} 的 PJSK 娱乐战绩"]
+        lines = [f"{title} 的 PJSK 战绩"]
         for g in ("song", "card", "jacket", "lyrics", "wordle"):
             s = all_s[g]
+            rank_txt = f"第 {s['rank']} 名" if s["rank"] else "未上榜"
             if g == "wordle":
-                best = f"{s['best_guesses']}步" if s["best_guesses"] > 0 else "—"
-                lines.append(f"• {GAME_LABELS[g]}：{s['score']}分 | 胜 {s['correct_attempts']}/{s['attempts']} | 最佳 {best} | #{s['rank'] or '未上榜'}")
+                best = f"{s['best_guesses']} 次" if s["best_guesses"] > 0 else "—"
+                lines.append(f"{GAME_LABELS[g]}：{s['score']} 分，胜 {s['correct_attempts']}/{s['attempts']}，最佳 {best}，{rank_txt}")
             else:
                 acc = f"{(s['correct_attempts'] * 100.0 / s['attempts']):.1f}%" if s["attempts"] > 0 else "—"
-                lines.append(f"• {GAME_LABELS[g]}：{s['score']}分 | {s['correct_attempts']}/{s['attempts']} ({acc}) | #{s['rank'] or '未上榜'}")
+                lines.append(f"{GAME_LABELS[g]}：{s['score']} 分，{s['correct_attempts']}/{s['attempts']}（{acc}），{rank_txt}")
         text = "\n".join(lines)
         if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
             if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config)):
@@ -2346,16 +2354,17 @@ class PjskGamesPlugin(Star):
         _, cname = await asyncio.to_thread(self.db.get_profile, uid, plat)
         label = GAME_LABELS[game]
         title = cname or self._display_sender_name(event)
-        lines = [f"🎮 {title} 的 {label} 战绩", f"积分：{s['score']} 分", f"全局排名：{'#' + str(s['rank']) if s['rank'] else '未上榜'}"]
+        rank_txt = f"第 {s['rank']} 名" if s["rank"] else "未上榜"
+        lines = [f"{title} 的{label}战绩", f"积分：{s['score']} 分", f"排名：{rank_txt}"]
         if game == "wordle":
-            avg = f"{(s['sum_guesses'] / s['correct_attempts']):.1f}步" if s["correct_attempts"] > 0 else "—"
-            best = f"{s['best_guesses']}步" if s["best_guesses"] > 0 else "—"
-            lines += [f"胜/总：{s['correct_attempts']}/{s['attempts']}", f"平均步数：{avg} | 最佳：{best}"]
+            avg = f"{(s['sum_guesses'] / s['correct_attempts']):.1f} 次" if s["correct_attempts"] > 0 else "—"
+            best = f"{s['best_guesses']} 次" if s["best_guesses"] > 0 else "—"
+            lines += [f"胜场：{s['correct_attempts']}/{s['attempts']}", f"平均 {avg}，最佳 {best}"]
         else:
             acc = f"{(s['correct_attempts'] * 100.0 / s['attempts']):.1f}%" if s["attempts"] > 0 else "—"
-            lines += [f"作答/猜中：{s['attempts']}/{s['correct_attempts']}（{acc}）"]
+            lines += [f"作答：{s['attempts']} 次，猜中 {s['correct_attempts']} 次（{acc}）"]
             if game == "song":
-                lines.append(f"当前连胜：{s['correct_streak']} | 最高连胜：{s['max_correct_streak']}")
+                lines.append(f"连胜：当前 {s['correct_streak']}，最高 {s['max_correct_streak']}")
         text = "\n".join(lines)
         if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
             if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config, game=game)):
@@ -2418,7 +2427,7 @@ class PjskGamesPlugin(Star):
                 await self.qq_buttons.send_text(
                     self.context,
                     event,
-                    f"🏆 {GAME_LABELS.get(game, game)}{'群' if is_group else ''}排行",
+                    f"{GAME_LABELS.get(game, game)}{'群' if is_group else ''}排行",
                     ranking_buttons(self.config, game, srv),
                 )
             else:
@@ -2477,7 +2486,7 @@ class PjskGamesPlugin(Star):
         new_name = sanitize_single_line(parts[1], max_len=20) if len(parts) > 1 else ""
         await asyncio.to_thread(self.db.set_custom_name, uid, plat, self._display_sender_name(event), new_name or None)
         if new_name:
-            yield event.plain_result(f"昵称已设为：{new_name}（五款共用）")
+            yield event.plain_result(f"昵称已设为 {new_name}（五款共用）")
         else:
             yield event.plain_result("已清除自定义昵称")
 
@@ -2504,7 +2513,7 @@ class PjskGamesPlugin(Star):
                 await self.qq_buttons.send_text(
                     self.context,
                     event,
-                    f"PJSK 五合一（当前：{SERVER_LABELS[srv]}）",
+                    f"PJSK 五合一（{SERVER_LABELS[srv]}）",
                     score_buttons(self.config),
                 )
             else:
@@ -2538,12 +2547,12 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         if not is_event_super_user(event, self.config, resolved_user_id=uid):
-            yield event.plain_result("只有管理员才能刷新题库。")
+            yield event.plain_result("仅管理员可用")
             return
         if self._active_sessions:
-            yield event.plain_result("当前仍有会话在进行游戏，请稍后再刷新题库。")
+            yield event.plain_result("还有对局在进行，结束后再刷新题库")
             return
-        yield event.plain_result("正在刷新 PJSK 统一题库与歌词索引，请稍候…")
+        yield event.plain_result("正在刷新题库和歌词索引，请稍候…")
         await asyncio.to_thread(self.lyrics.scan)
         if cfg_bool(self.config, "moesekai_lyrics_enabled", True):
             await self.lyrics.refresh_index(force=True)
@@ -2553,10 +2562,10 @@ class PjskGamesPlugin(Star):
         sc = st.get(SERVER_SC, {})
         err_tip = f"\n部分失败：{'; '.join(res['errors'])}" if res.get("errors") else ""
         yield event.plain_result(
-            f"刷新{'完成' if res.get('ok') else '结束（有异常）'}：\n"
-            f"• 日服：{jp.get('songs', 0)} 首 / {jp.get('cards', 0)} 卡（{jp.get('version', 'unknown')}）\n"
-            f"• 国服：{sc.get('songs', 0)} 首 / {sc.get('cards', 0)} 卡（{sc.get('version', 'unknown')}）\n"
-            f"• 歌词库：Moesekai {self.lyrics.moesekai_count} 首 / 本地兜底 {self.lyrics.local_count} 首{err_tip}"
+            f"刷新{'完成' if res.get('ok') else '结束，但有异常'}\n"
+            f"日服：{jp.get('songs', 0)} 首歌，{jp.get('cards', 0)} 张卡（{jp.get('version', 'unknown')}）\n"
+            f"国服：{sc.get('songs', 0)} 首歌，{sc.get('cards', 0)} 张卡（{sc.get('version', 'unknown')}）\n"
+            f"歌词：Moesekai {self.lyrics.moesekai_count} 首，本地兜底 {self.lyrics.local_count} 首{err_tip}"
         )
 
     @command("pjsk题库状态")
@@ -2569,10 +2578,10 @@ class PjskGamesPlugin(Star):
         st = self.master.get_status_summary()
         jp, sc = st[SERVER_JP], st[SERVER_SC]
         yield event.plain_result(
-            f"📦 PJSK 统一题库状态\n"
-            f"• 日服：{jp['songs']} 首 / {jp['cards']} 卡（版本 {jp['version']}）\n"
-            f"• 国服：{sc['songs']} 首 / {sc['cards']} 卡（版本 {sc['version']}）\n"
-            f"• 歌词库：Moesekai {self.lyrics.moesekai_count} 首 / 本地兜底 {self.lyrics.local_count} 首 | 角色表：{len(self._characters_by_id)} 位"
+            "PJSK 题库状态\n"
+            f"日服：{jp['songs']} 首歌，{jp['cards']} 张卡（版本 {jp['version']}）\n"
+            f"国服：{sc['songs']} 首歌，{sc['cards']} 张卡（版本 {sc['version']}）\n"
+            f"歌词：Moesekai {self.lyrics.moesekai_count} 首，本地兜底 {self.lyrics.local_count} 首，角色 {len(self._characters_by_id)} 位"
         )
 
     @command("pjsk重置次数", alias=("重置猜歌次数", "resetgs", "重置猜卡面次数", "resetgl"))
@@ -2583,12 +2592,12 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         if not is_event_super_user(event, self.config, resolved_user_id=uid):
-            yield event.plain_result("只有管理员才能重置次数。")
+            yield event.plain_result("仅管理员可用")
             return
         parts = strip_command_prefix(str(getattr(event, "message_str", "") or "")).split()
         target = parts[1].strip() if len(parts) > 1 and not parts[1].startswith("@") else uid
         deleted = await asyncio.to_thread(self.db.reset_daily_limit, target)
-        yield event.plain_result(f"已重置 {target} 今日次数（{deleted} 条）")
+        yield event.plain_result(f"已重置 {target} 的今日次数（{deleted} 条）")
 
     @command("重置题型统计", alias=("resetmodestats",))
     async def cmd_reset_mode_stats(self, event: AstrMessageEvent):
@@ -2598,7 +2607,7 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         if not is_event_super_user(event, self.config, resolved_user_id=uid):
-            yield event.plain_result("只有管理员才能重置题型统计。")
+            yield event.plain_result("仅管理员可用")
             return
         cnt = await asyncio.to_thread(self.db.reset_song_mode_stats)
         yield event.plain_result(f"已清空 {cnt} 条题型统计")
@@ -2611,11 +2620,11 @@ class PjskGamesPlugin(Star):
                 yield event.plain_result(msg)
             return
         if not is_event_super_user(event, self.config, resolved_user_id=uid):
-            yield event.plain_result("只有管理员才能执行同步分数。")
+            yield event.plain_result("仅管理员可用")
             return
         if not self.stats.enabled:
-            yield event.plain_result("未配置 stats_server_url / stats_server_api_key，当前仅使用本地数据库。")
+            yield event.plain_result("尚未配置远程统计地址或密钥，当前仅保存在本地")
             return
         rows = await asyncio.to_thread(self.db.get_ranking, "song", 500)
         sent = await self.stats.report_scores({"game": "song", "full_sync": True, "rows": rows})
-        yield event.plain_result("远程分数同步成功。" if sent else "远程分数同步失败，请查看日志。")
+        yield event.plain_result("远程分数已同步" if sent else "远程分数同步失败，请查看日志")
