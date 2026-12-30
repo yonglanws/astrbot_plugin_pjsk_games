@@ -84,8 +84,12 @@ def _pick_non_blank_crop(img: Image.Image, crop_w: int, crop_h: int) -> Image.Im
         x = random.randint(0, max_x) if max_x > 0 else 0
         y = random.randint(0, max_y) if max_y > 0 else 0
         cand = img.crop((x, y, x + crop_w, y + crop_h))
-        stat = ImageStat.Stat(cand.convert("L"))
-        var = float(stat.stddev[0]) if stat.stddev else 0.0
+        gray = cand.convert("L")
+        try:
+            stat = ImageStat.Stat(gray)
+            var = float(stat.stddev[0]) if stat.stddev else 0.0
+        finally:
+            gray.close()
         if var > best_var:
             if best is not None:
                 best.close()
@@ -164,9 +168,7 @@ def _multi_strips(img: Image.Image, strip_num: int) -> Image.Image:
     draw = ImageDraw.Draw(canvas)
     try:
         for i in range(strip_num):
-            x = random.randint(0, max(0, w - sw))
-            y = random.randint(0, max(0, h - sh))
-            band = img.crop((x, y, x + sw, y + sh))
+            band = _pick_non_blank_crop(img, sw, sh)
             py = i * (sh + divider)
             canvas.paste(band, (0, py))
             band.close()

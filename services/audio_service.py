@@ -255,15 +255,16 @@ class AudioService:
                         if len(self._duration_cache) >= 2000:
                             self._duration_cache.pop(next(iter(self._duration_cache)))
                         self._duration_cache[cache_key] = total_dur
-            if total_dur <= 0:
-                total_dur = 120.0
+            probed = total_dur > 0
+            if not probed:
+                total_dur = 95.0
 
             filler = max(0.0, float(song.get("fillerSec") or 0.0))
             eff_speed = max(0.5, float(speed or 1.0))
             src_dur = min(total_dur, max(3.0, clip_duration_sec) * eff_speed)
             min_start = min(filler + 2.0, max(0.0, total_dur - src_dur - 1.0))
-            max_start = max(min_start, total_dur * 0.72, total_dur - src_dur - 2.0)
-            max_start = min(max_start, max(min_start, total_dur - src_dur))
+            ratio_cap = 0.72 if probed else 0.60
+            max_start = max(min_start, min(total_dur * ratio_cap, total_dur - src_dur - 2.0))
             start_sec = random.uniform(min_start, max_start) if max_start > min_start else min_start
 
             # 快速路径：ffmpeg 直接远程 Range 切片（不下载整首 MP3！）

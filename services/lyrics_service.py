@@ -168,8 +168,13 @@ def parse_lrc_pairs(
 def _pair_quality(pair: tuple[str, str], title_norms: set[str]) -> float:
     jp, zh = pair
     score = 0.0
-    if len(normalize_text(jp)) >= 4:
-        score += 1.0
+    n_jp = len(normalize_text(jp))
+    if n_jp >= 5:
+        score += 1.2
+    elif n_jp >= 3:
+        score += 0.6
+    else:
+        score -= 1.5
     if zh and len(normalize_text(zh)) >= 3:
         score += 1.0
     # 轻度扣分：包含歌名本身（降低直接剧透概率）
@@ -230,7 +235,7 @@ class LyricsService:
     def __init__(self, lyrics_dir: Path) -> None:
         self.lyrics_dir = Path(lyrics_dir)
         self._available_ids: set[int] = set()
-        self._cache: dict[int, tuple[int, list[tuple[str, str]]]] = {}
+        self._cache: dict[tuple[int, str, str], tuple[int, list[tuple[str, str]]]] = {}
         self.scan()
 
     def scan(self) -> int:
@@ -261,14 +266,15 @@ class LyricsService:
             return []
         try:
             st = path.stat()
-            cached = self._cache.get(int(music_id))
+            ckey = (int(music_id), normalize_text(song_title), normalize_text(song_cn))
+            cached = self._cache.get(ckey)
             if cached is not None and cached[0] == st.st_mtime_ns:
                 return cached[1]
             text = decode_lrc_bytes(path.read_bytes())
             pairs = parse_lrc_pairs(text, song_title=song_title, song_cn=song_cn)
             if len(self._cache) >= 700:
                 self._cache.pop(next(iter(self._cache)))
-            self._cache[int(music_id)] = (st.st_mtime_ns, pairs)
+            self._cache[ckey] = (st.st_mtime_ns, pairs)
             return pairs
         except OSError:
             return []
