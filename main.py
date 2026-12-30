@@ -117,6 +117,7 @@ from .services.master_data_service import MasterDataService
 from .services.qq_buttons import (
     NativeKeyboardSender,
     can_use_native_keyboard,
+    ranking_buttons,
     round_intro_buttons,
     round_settlement_buttons,
     score_buttons,
@@ -2396,7 +2397,21 @@ class PjskGamesPlugin(Star):
         if not path:
             path = await asyncio.to_thread(self.render.render_ranking_sync, game, rows, is_group=is_group)
         try:
-            yield event.image_result(str(path))
+            if (
+                is_official_event(event)
+                and cfg_bool(self.config, "native_buttons_enabled", True)
+                and can_use_native_keyboard(event)
+            ):
+                await send_result_safe(event, event.image_result(str(path)))
+                srv = self._server_for_session(get_normalized_session_id(event))
+                await self.qq_buttons.send_text(
+                    self.context,
+                    event,
+                    f"🏆 {GAME_LABELS.get(game, game)}{'群' if is_group else ''}排行",
+                    ranking_buttons(self.config, game, srv),
+                )
+            else:
+                yield event.image_result(str(path))
         finally:
             self._cleanup_files(path)
 
@@ -2469,7 +2484,20 @@ class PjskGamesPlugin(Star):
         if not path:
             path = await asyncio.to_thread(self.render.render_help_sync, SERVER_LABELS[srv])
         try:
-            yield event.image_result(str(path))
+            if (
+                is_official_event(event)
+                and cfg_bool(self.config, "native_buttons_enabled", True)
+                and can_use_native_keyboard(event)
+            ):
+                await send_result_safe(event, event.image_result(str(path)))
+                await self.qq_buttons.send_text(
+                    self.context,
+                    event,
+                    f"PJSK 五合一（当前：{SERVER_LABELS[srv]}）",
+                    score_buttons(self.config),
+                )
+            else:
+                yield event.image_result(str(path))
         finally:
             self._cleanup_files(path)
 

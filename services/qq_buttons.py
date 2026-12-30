@@ -596,3 +596,17 @@ def score_buttons(config: Any, game: str | None = None) -> ButtonRows:
         )
         return (row1, row2)
     return (row1,)
+
+
+def ranking_buttons(config: Any, game: str, current_server: str) -> ButtonRows:
+    start_cmd = _GAME_START_COMMANDS.get(game, "猜歌")
+    next_server = SERVER_SC if current_server == SERVER_JP else SERVER_JP
+    switch_cmd = f"pjsk切换{SERVER_LABELS[next_server]}题库"
+    score_cmd = GAME_SCORE_COMMANDS.get(game, "pjsk分数")
+    row1 = (
+        NativeButton(f"玩{GAME_LABELS.get(game, game)}", f"/{start_cmd}", enter=True, style=1, button_id=f"pjsk_rp_{game}"),
+        NativeButton("个人分数", f"/{score_cmd}", enter=True, style=0, button_id=f"pjsk_rs_{game}"),
+        NativeButton(f"切{SERVER_LABELS[next_server]}", f"/{switch_cmd}", enter=True, style=0, button_id="pjsk_rsw"),
+        NativeButton("全部战绩", "/pjsk分数", enter=True, style=0, button_id="pjsk_rall"),
+    )
+    return (row1,)
