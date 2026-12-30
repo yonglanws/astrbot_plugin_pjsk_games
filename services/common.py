@@ -662,5 +662,4 @@ def build_official_footer(
 
 
 def build_plain_footer(game: str, current_server: str) -> str:
-    next_server = SERVER_SC if current_server == SERVER_JP else SERVER_JP
-    return f"当前题库：{SERVER_LABELS.get(current_server, current_server)}（发送「切换{SERVER_LABELS[next_server]}题库」可切换）"
+    return ""

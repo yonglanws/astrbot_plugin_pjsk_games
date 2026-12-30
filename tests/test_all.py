@@ -862,3 +862,37 @@ async def test_native_qq_buttons_layout_fallback_and_passive_budget(tmp_path: Pa
         assert ev2.get_extra("_passive_sends_used") == 2
     finally:
         await plugin.terminate()
+
+
+def test_pjsk_session_filter_registers_on_command_event_and_accepts_slash_digits():
+    from astrbot_plugin_pjsk_games.main import _PjskSessionFilter
+    from astrbot_plugin_pjsk_games.services.qq_buttons import escape_qq_markdown
+
+    assert escape_qq_markdown("1-10") == "1-10"
+
+    class CommandFilter:
+        pass
+
+    class _Handler:
+        event_filters = (CommandFilter(),)
+
+    class _Ev:
+        def __init__(self, msg: str, handlers=(), at_bot: bool = True):
+            self.unified_msg_origin = "qq_official:GroupMessage:G1"
+            self.message_str = msg
+            self._handlers = handlers
+            self.is_at_or_wake_command = at_bot
+            self.message_obj = type("MO", (), {"self_id": "BOT1", "message": []})()
+        def get_platform_name(self): return "qq_official"
+        def get_group_id(self): return "G1"
+        def get_extra(self, k, d=None):
+            return self._handlers if k == "activated_handlers" else d
+
+    opening = _Ev("歌词猜曲", handlers=[_Handler()], at_bot=True)
+    flt = _PjskSessionFilter("pjsk_lyrics", "qq_official:GroupMessage:G1", is_official=True, origin_event=opening)
+    # Opening event MUST return real session key despite carrying its CommandFilter!
+    assert flt.filter(opening) == "pjsk_lyrics:qq_official:GroupMessage:G1"
+    # Slash numeric button click MUST match the waiter session key
+    assert flt.filter(_Ev("/9 ", handlers=[], at_bot=True)) == "pjsk_lyrics:qq_official:GroupMessage:G1"
+    # Unrelated command after registration MUST be skipped
+    assert ":skip:" in flt.filter(_Ev("/天气", handlers=[_Handler()], at_bot=True))
