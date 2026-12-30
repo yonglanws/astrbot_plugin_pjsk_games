@@ -792,44 +792,86 @@ async def test_waiters_bonus_notice_and_character_1char_no_burn(tmp_path: Path, 
 
     monkeypatch.setattr(pjsk_main, "session_waiter", _fake_waiter)
     try:
-        res_c = await plugin._wait_character_round(
-            _Ev("", "starter", "发起"),
-            "aiocqhttp:GroupMessage:123",
-            "starter",
-            target_cid=2,
-            timeout=30,
-            max_total=5,
-            bonus_sec=1,
-            end_after_bonus=True,
-            auto_mode=False,
-            score_val=1,
-        )
-        # 1-char wrong alias must NOT burn u1's record
-        assert [r["user_id"] for r in res_c["records"]] == ["u2"]
-        assert kept_timeouts == [2]
+        # 1-char wrong alias must NOT burn u1's record; bonus window keeps round open with zero spoiler notice
+        plugin._register_round("aiocqhttp:GroupMessage:123", {
+            "game": "card",
+            "session_id": "aiocqhttp:GroupMessage:123",
+            "umo": "aiocqhttp:GroupMessage:123",
+            "group_id": "123",
+            "server": "jp",
+            "is_official": False,
+            "auto_mode": False,
+            "is_test": True,
+            "starter_uid": "starter",
+            "starter_plat": "aiocqhttp",
+            "score_val": 1,
+            "target_cid": 2,
+            "char_name": "花里实乃理",
+            "chosen_card": {"assetbundleName": "dummy", "rarity": "rarity_4", "prefix": "测试"},
+            "trained": True,
+            "per_user_max": 3,
+            "max_total": 5,
+            "bonus_sec": 5,
+            "end_after_bonus": True,
+            "deadline_ts": 9999999999.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_guess_counts": {},
+            "user_tried_chars": {},
+            "user_wrong_burned": [],
+            "user_names": {},
+            "total_attempts": 0,
+        })
+        handled_1char = await plugin._handle_round_input(_Ev("一", "u1", "路人"))
+        assert handled_1char is False
+        assert await plugin._handle_round_input(_Ev("实乃理", "u2", "小明")) is True
+        r_card = plugin._active_rounds["aiocqhttp:GroupMessage:123"]
+        assert list(r_card["user_names"].keys()) == ["u2\taiocqhttp"]
+        assert r_card["first_win_ts"] is not None
+        assert r_card["bonus_deadline_ts"] > r_card["first_win_ts"]
         assert not any("答对了" in t or "猜中了" in t for t in sent_texts)
+        await plugin._finalize_round("aiocqhttp:GroupMessage:123", event=_Ev("", "starter", "发起"), reason="bonus")
 
         sent_texts.clear()
-        kept_timeouts.clear()
-        answers[:] = [_Ev("1", "u3", "小红")]
-        res_o = await plugin._wait_options_round(
-            _Ev("", "starter", "发起"),
-            "aiocqhttp:GroupMessage:123",
-            "starter",
-            game="song",
-            options=[{"id": 10, "title": "Tell Your World", "cn": "传达你的世界"}],
-            ans_idx=1,
-            timeout=30,
-            per_user_max=2,
-            max_total=5,
-            bonus_sec=1,
-            end_after_bonus=True,
-            auto_mode=False,
-            score_val=1,
-        )
-        assert [w["user_id"] for w in res_o["winners"]] == ["u3"]
-        assert kept_timeouts == [2]
+        plugin._register_round("aiocqhttp:GroupMessage:123", {
+            "game": "song",
+            "session_id": "aiocqhttp:GroupMessage:123",
+            "umo": "aiocqhttp:GroupMessage:123",
+            "group_id": "123",
+            "server": "jp",
+            "is_official": False,
+            "auto_mode": False,
+            "is_test": True,
+            "starter_uid": "starter",
+            "starter_plat": "aiocqhttp",
+            "score_val": 1,
+            "mode_label": "普通",
+            "target": {"id": 10, "title": "Tell Your World", "cn": "传达你的世界", "assetbundleName": "tyw"},
+            "options": [{"id": 10, "title": "Tell Your World", "cn": "传达你的世界", "aliases": []}],
+            "ans_idx": 1,
+            "per_user_max": 2,
+            "max_total": 5,
+            "bonus_sec": 5,
+            "end_after_bonus": True,
+            "deadline_ts": 9999999999.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_attempts": {},
+            "user_tried_opts": {},
+            "user_wrong_recorded": [],
+            "user_names": {},
+            "total_wrong": 0,
+        })
+        assert await plugin._handle_round_input(_Ev("1", "u3", "小红")) is True
+        r_song = plugin._active_rounds["aiocqhttp:GroupMessage:123"]
+        assert [w["user_id"] for w in r_song["winners"]] == ["u3"]
+        assert r_song["first_win_ts"] is not None
         assert not any("答对了" in t or "猜中了" in t for t in sent_texts)
+        await plugin._finalize_round("aiocqhttp:GroupMessage:123", event=_Ev("", "starter", "发起"), reason="bonus")
     finally:
         await plugin.terminate()
 
@@ -955,6 +997,7 @@ async def test_ux_guards_duplicate_nonstarter_quit_and_bonus_window(tmp_path: Pa
 
     monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
     plugin = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "wrong_answer_feedback": True})
+    await plugin.initialize()
     plugin._characters_by_id = {
         1: {"fullNameChinese": "星乃一歌", "fullName": "星乃一歌"},
         2: {"fullNameChinese": "花里实乃理", "fullName": "花里实乃理"},
@@ -998,86 +1041,260 @@ async def test_ux_guards_duplicate_nonstarter_quit_and_bonus_window(tmp_path: Pa
 
     monkeypatch.setattr(pjsk_main, "session_waiter", _fake_waiter)
     try:
+        sid = "aiocqhttp:GroupMessage:UX1"
         # Options round: non-starter quit rejected, duplicate wrong guess doesn't burn quota,
         # winner wins on 2nd real try, bonus-window wrong answer by u2 is NOT recorded.
-        answers[:] = [
+        plugin._register_round(sid, {
+            "game": "song",
+            "session_id": sid,
+            "umo": sid,
+            "group_id": "UX1",
+            "server": "jp",
+            "is_official": False,
+            "auto_mode": False,
+            "is_test": True,
+            "starter_uid": "starter",
+            "starter_plat": "aiocqhttp",
+            "score_val": 1,
+            "mode_label": "普通",
+            "target": {"id": 10, "title": "Song A", "cn": "曲A", "assetbundleName": "sa"},
+            "options": [
+                {"id": 10, "title": "Song A", "cn": "曲A", "aliases": []},
+                {"id": 11, "title": "Song B", "cn": "曲B", "aliases": []},
+            ],
+            "ans_idx": 1,
+            "per_user_max": 2,
+            "max_total": 5,
+            "bonus_sec": 5,
+            "end_after_bonus": True,
+            "deadline_ts": 9999999999.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_attempts": {},
+            "user_tried_opts": {},
+            "user_wrong_recorded": [],
+            "user_names": {},
+            "total_wrong": 0,
+        })
+        for ev_in in (
             _Ev("退出本局", "bystander", "路人"),
             _Ev("2", "u1", "甲"),
             _Ev("2", "u1", "甲"),  # duplicate! must not consume 2nd chance
             _Ev("1", "u1", "甲"),  # 2nd real try -> win!
             _Ev("2", "u2", "乙"),  # wrong in bonus window -> ignored!
-        ]
-        res_o = await plugin._wait_options_round(
-            _Ev("", "starter", "发起"),
-            "aiocqhttp:GroupMessage:UX1",
-            "starter",
-            game="song",
-            options=[
-                {"id": 10, "title": "Song A", "cn": "曲A"},
-                {"id": 11, "title": "Song B", "cn": "曲B"},
-            ],
-            ans_idx=1,
-            timeout=30,
-            per_user_max=2,
-            max_total=5,
-            bonus_sec=5,
-            end_after_bonus=True,
-            auto_mode=False,
-            score_val=1,
-        )
-        assert not res_o["quit_round"]
-        assert [w["user_id"] for w in res_o["winners"]] == ["u1"]
-        assert [r["user_id"] for r in res_o["records"]] == ["u1"]
+        ):
+            await plugin._handle_round_input(ev_in)
+        assert sid in plugin._active_rounds
+        r_o = plugin._active_rounds[sid]
+        assert [w["user_id"] for w in r_o["winners"]] == ["u1"]
+        assert list(r_o["user_names"].keys()) == ["u1\taiocqhttp"]
         assert any("只有发起者" in t for t in sent_texts)
         assert any("已经猜过了" in t for t in sent_texts)
+        await plugin._finalize_round(sid, event=_Ev("", "starter", "发起"), reason="bonus")
 
         # Card round: duplicate wrong character doesn't burn quota, 2nd try can still win
         sent_texts.clear()
-        answers[:] = [
+        plugin._register_round(sid, {
+            "game": "card",
+            "session_id": sid,
+            "umo": sid,
+            "group_id": "UX1",
+            "server": "jp",
+            "is_official": False,
+            "auto_mode": False,
+            "is_test": True,
+            "starter_uid": "starter",
+            "starter_plat": "aiocqhttp",
+            "score_val": 1,
+            "target_cid": 2,
+            "char_name": "花里实乃理",
+            "chosen_card": {"assetbundleName": "dummy", "rarity": "rarity_4", "prefix": ""},
+            "trained": False,
+            "per_user_max": 3,
+            "max_total": 5,
+            "bonus_sec": 5,
+            "end_after_bonus": True,
+            "deadline_ts": 9999999999.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_guess_counts": {},
+            "user_tried_chars": {},
+            "user_wrong_burned": [],
+            "user_names": {},
+            "total_attempts": 0,
+        })
+        for ev_in in (
             _Ev("一歌", "u3", "丙"),
             _Ev("一歌", "u3", "丙"),
             _Ev("实乃理", "u3", "丙"),
-        ]
-        res_c = await plugin._wait_character_round(
-            _Ev("", "starter", "发起"),
-            "aiocqhttp:GroupMessage:UX1",
-            "starter",
-            target_cid=2,
-            timeout=30,
-            max_total=5,
-            bonus_sec=1,
-            end_after_bonus=True,
-            auto_mode=False,
-            score_val=1,
-        )
-        assert [w["user_id"] for w in res_c["winners"]] == ["u3"]
+        ):
+            await plugin._handle_round_input(ev_in)
+        assert [w["user_id"] for w in plugin._active_rounds[sid]["winners"]] == ["u3"]
         assert any("已经猜过「星乃一歌」" in t for t in sent_texts)
+        await plugin._finalize_round(sid, event=_Ev("", "starter", "发起"), reason="bonus")
 
         # Hitting max_total must NOT send contradictory "还剩" right before stop
         sent_texts.clear()
-        answers[:] = [_Ev("2", "u4", "丁")]
-        res_lim = await plugin._wait_options_round(
-            _Ev("", "starter", "发起"),
-            "aiocqhttp:GroupMessage:UX1",
-            "starter",
-            game="song",
-            options=[
-                {"id": 10, "title": "Song A", "cn": "曲A"},
-                {"id": 11, "title": "Song B", "cn": "曲B"},
+        plugin._register_round(sid, {
+            "game": "song",
+            "session_id": sid,
+            "umo": sid,
+            "group_id": "UX1",
+            "server": "jp",
+            "is_official": False,
+            "auto_mode": False,
+            "is_test": True,
+            "starter_uid": "starter",
+            "starter_plat": "aiocqhttp",
+            "score_val": 1,
+            "mode_label": "普通",
+            "target": {"id": 10, "title": "Song A", "cn": "曲A", "assetbundleName": "sa"},
+            "options": [
+                {"id": 10, "title": "Song A", "cn": "曲A", "aliases": []},
+                {"id": 11, "title": "Song B", "cn": "曲B", "aliases": []},
             ],
-            ans_idx=1,
-            timeout=30,
-            per_user_max=2,
-            max_total=1,
-            bonus_sec=1,
-            end_after_bonus=True,
-            auto_mode=False,
-            score_val=1,
-        )
-        assert res_lim["max_wrong_reached"] is True
+            "ans_idx": 1,
+            "per_user_max": 2,
+            "max_total": 1,
+            "bonus_sec": 5,
+            "end_after_bonus": True,
+            "deadline_ts": 9999999999.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_attempts": {},
+            "user_tried_opts": {},
+            "user_wrong_recorded": [],
+            "user_names": {},
+            "total_wrong": 0,
+        })
+        await plugin._handle_round_input(_Ev("2", "u4", "丁"))
+        assert sid not in plugin._active_rounds  # finalized immediately on max_wrong
         assert not any("还剩" in t for t in sent_texts)
     finally:
         await plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_pjsk_hot_reload_preserves_round_wordle_cooldown_and_recent(tmp_path: Path, monkeypatch):
+    import astrbot_plugin_pjsk_games.main as pjsk_main
+    from astrbot_plugin_pjsk_games.services.wordle_service import SongMatcher
+
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    sid = "aiocqhttp:GroupMessage:RLD"
+    target = {
+        "id": 1,
+        "title": "Tell Your World",
+        "cn": "传达你的世界",
+        "publishedAt": "2020-09-30",
+        "newlyWritten": False,
+        "category": "VIRTUAL SINGER",
+        "composer": "livetune",
+        "bpm": 150,
+        "master": 26,
+        "append": False,
+        "assetbundleName": "tyw",
+        "aliases": ["tyw"],
+    }
+    guess1 = {
+        "id": 2,
+        "title": "Roki",
+        "cn": "罗辑",
+        "publishedAt": "2020-10-01",
+        "newlyWritten": False,
+        "category": "Leo/need",
+        "composer": "みきとP",
+        "bpm": 150,
+        "master": 27,
+        "append": True,
+        "assetbundleName": "roki",
+        "aliases": ["roki"],
+    }
+    sent: list[str] = []
+
+    class _Ev:
+        def __init__(self, msg: str, uid: str = "u1", name: str = "甲"):
+            self.message_str = msg
+            self._uid = uid
+            self._name = name
+            self.unified_msg_origin = sid
+        def get_sender_id(self): return self._uid
+        def get_sender_name(self): return self._name
+        def get_platform_name(self): return "aiocqhttp"
+        def get_group_id(self): return "RLD"
+        def plain_result(self, text): return text
+        def image_result(self, path): return f"IMG:{path}"
+        def chain_result(self, items): return items
+        async def send(self, res): sent.append(str(res))
+
+    # Plugin instance #1: start Wordle round, make 1 wrong guess, record cooldown & recent, then terminate!
+    p1 = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "game_cooldown_seconds": 30, "bonus_time_after_first_answer": 0, "t2i_render_enabled": False})
+    p1.db.init_db()
+    p1._matchers["jp"] = SongMatcher([target, guess1])
+    p1._record_cooldown("other_grp")
+    p1._pick_avoiding_recent(sid, "song", [target, guess1])
+    p1._register_round(sid, {
+        "game": "wordle",
+        "session_id": sid,
+        "umo": sid,
+        "group_id": "RLD",
+        "server": "jp",
+        "other_srv": "sc",
+        "is_official": False,
+        "auto_mode": False,
+        "is_test": False,
+        "reserved": False,
+        "per_game": True,
+        "starter_uid": "u1",
+        "starter_plat": "aiocqhttp",
+        "score_val": 0,
+        "target": target,
+        "max_g": 12,
+        "close_days": 180,
+        "close_bpm": 10,
+        "close_master": 1,
+        "always_match": True,
+        "bonus_sec": 0,
+        "deadline_ts": 9999999999.0,
+        "first_win_ts": None,
+        "bonus_deadline_ts": 0.0,
+        "rows": [],
+        "guessed_ids": [],
+        "guess_count": 0,
+        "won": False,
+        "finished": False,
+        "end_reason": "",
+        "winners": [],
+        "winner_keys": [],
+        "participants": {},
+    })
+    assert await p1._handle_round_input(_Ev("罗辑")) is True
+    assert p1._active_rounds[sid]["guess_count"] == 1
+    await p1.terminate()
+
+    # Plugin instance #2: restore snapshot from disk, win on 2nd guess!
+    p2 = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "game_cooldown_seconds": 30, "bonus_time_after_first_answer": 0, "t2i_render_enabled": False})
+    p2.db.init_db()
+    p2._matchers["jp"] = SongMatcher([target, guess1])
+    p2._restore_runtime_state()
+    try:
+        assert sid in p2._active_rounds
+        assert p2._active_rounds[sid]["guess_count"] == 1
+        assert "other_grp" in p2._last_end_time
+        assert len(p2._recent_ids[(sid, "song")]) == 1
+        # Winning guess settles immediately and records score for 2 guesses!
+        assert await p2._handle_round_input(_Ev("传达你的世界")) is True
+        assert sid not in p2._active_rounds
+        st = p2.db.get_user_stats("u1", "aiocqhttp", "wordle")
+        assert st["correct_attempts"] == 1 and st["best_guesses"] == 2 and st["score"] > 0
+        assert any("甲答对了" in s for s in sent), sent
+    finally:
+        await p2.terminate()
 
 
 @pytest.mark.asyncio
