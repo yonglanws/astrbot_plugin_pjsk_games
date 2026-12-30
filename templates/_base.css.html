@@ -1,3 +1,7 @@
+:root {
+  --sans: "Plus Jakarta Sans", "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: "Plus Jakarta Sans", "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body {
@@ -6,10 +10,10 @@ body {
   padding: 20px 22px 24px;
   background: var(--canvas);
   color: var(--ink);
-  font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--sans);
   -webkit-font-smoothing: antialiased;
   line-height: 1.5;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 body.wide {
   width: 1010px;
@@ -79,7 +83,7 @@ body.wide .card {
   flex: none;
 }
 .case-code {
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-family: var(--mono);
   font-size: 12.5px;
   font-weight: 600;
   color: var(--subtle);
@@ -181,7 +185,7 @@ h1.title {
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   color: var(--accent-dark);
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono);
   font-size: 13.5px;
   font-weight: 800;
 }
@@ -326,7 +330,7 @@ h1.title {
   width: 30px;
   height: 24px;
   border-radius: 3px;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono);
   font-size: 12.5px;
   font-weight: 800;
   color: var(--subtle);
@@ -361,7 +365,7 @@ h1.title {
 }
 .lb-sub {
   margin-top: 2px;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono);
   font-size: 11.5px;
   color: var(--subtle);
   white-space: nowrap;
@@ -509,7 +513,7 @@ h1.title {
   background: var(--paper-alt);
   border: 1px solid var(--line);
   border-radius: 3px;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono);
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
@@ -546,7 +550,7 @@ h1.title {
   color: var(--ink);
 }
 .stat-val {
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono);
   font-size: 14px;
   font-weight: 700;
 }
@@ -593,7 +597,7 @@ h1.title {
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 3px;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono);
   font-size: 12px;
   font-weight: 600;
   color: var(--ink);
