@@ -1078,3 +1078,41 @@ async def test_ux_guards_duplicate_nonstarter_quit_and_bonus_window(tmp_path: Pa
         assert not any("还剩" in t for t in sent_texts)
     finally:
         await plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_t2i_blank_image_detection_retry_and_fallback(tmp_path: Path):
+    from PIL import Image
+    from astrbot_plugin_pjsk_games.services.html_renderer import HtmlRenderer
+
+    renderer = HtmlRenderer(Path(__file__).resolve().parents[1] / "templates")
+    blank = tmp_path / "blank.jpg"
+    valid = tmp_path / "valid.jpg"
+    Image.new("RGB", (860, 200), (255, 255, 255)).save(blank)
+    im = Image.new("RGB", (860, 400), (255, 255, 255))
+    im.paste((15, 134, 194), (0, 0, 860, 20))
+    im.save(valid)
+
+    seq = [str(blank), str(valid)]
+    calls = 0
+
+    async def _fake_render(html, data, return_url=False, options=None, umo=None):
+        nonlocal calls
+        p = seq[calls]
+        calls += 1
+        return p
+
+    res = await renderer.render_image(_fake_render, "help_card.html", renderer.build_help_data("日服"))
+    assert calls == 2
+    assert res == str(valid)
+    assert not blank.exists()
+
+    # If both attempts return blank -> returns None so Pillow fallback triggers
+    blank2 = tmp_path / "blank2.jpg"
+    blank3 = tmp_path / "blank3.jpg"
+    Image.new("RGB", (860, 200), (255, 255, 255)).save(blank2)
+    Image.new("RGB", (860, 200), (255, 255, 255)).save(blank3)
+    seq[:] = [str(blank2), str(blank3)]
+    calls = 0
+    res2 = await renderer.render_image(_fake_render, "help_card.html", renderer.build_help_data("日服"))
+    assert calls == 2 and res2 is None
