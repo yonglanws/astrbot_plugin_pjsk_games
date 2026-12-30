@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=860">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/misans@4.1.0/lib/Normal/MiSans-Regular.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/misans@4.1.0/lib/Normal/MiSans-Bold.min.css">
+  <style>
+    :root {
+      --accent: {{ theme.accent }};
+      --accent-dark: {{ theme.accent_dark }};
+      --accent-soft: {{ theme.accent_soft }};
+      --accent-ink: {{ theme.accent_ink }};
+      --paper: {{ theme.paper }};
+      --paper-alt: {{ theme.paper_alt }};
+      --canvas: {{ theme.canvas }};
+      --ink: {{ theme.ink }};
+      --muted: {{ theme.muted }};
+      --subtle: {{ theme.subtle }};
+      --line: {{ theme.line }};
+      --tone-bg: {{ theme.tone_bg }};
+      --tone-fg: {{ theme.tone_fg }};
+    }
+    {% include "_base.css.html" %}
+  </style>
+</head>
+<body>
+  <article class="card">
+    <div class="top-stripe"></div>
+
+    <header class="head">
+      <div class="mast">
+        <div class="mast-left">
+          <span class="ip-mark">{{ theme.name }}</span>
+          <span class="groups-text">{{ scope_label }}</span>
+        </div>
+        <div class="mast-right">
+          {% if sub_id %}
+          <span class="case-code">{{ sub_id }}</span>
+          {% endif %}
+          <span class="tone-tag">战绩卡</span>
+        </div>
+      </div>
+
+      <div class="title-wrap">
+        <h1 class="title">{{ player_name }}</h1>
+        <div class="meta-line">
+          <span>{{ subtitle }}</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="seam"></div>
+
+    <section class="sc-sec">
+      <div class="sc-kpis">
+        {% for k in kpis %}
+        <div class="sc-kpi{% if k.highlight %} primary{% endif %}">
+          <div class="sc-kpi-label">{{ k.label }}</div>
+          <div class="sc-kpi-val">{{ k.value }}</div>
+          {% if k.sub %}
+          <div class="sc-kpi-sub">{{ k.sub }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+
+      {% if rows %}
+      <div class="sc-table">
+        <div class="sc-head-row">
+          <span>项目</span>
+          <span class="lb-head-num">积分</span>
+          <span class="lb-head-num">猜中 / 作答</span>
+          <span class="lb-head-num">正确率 / 最佳</span>
+          <span class="lb-head-num">排名</span>
+        </div>
+        {% for row in rows %}
+        <div class="sc-row">
+          <div class="sc-game">
+            <span class="sc-game-name">{{ row.label }}</span>
+            {% if row.has_bar %}
+            <div class="sc-bar-track">
+              <div class="sc-bar-fill {{ row.level }}" style="width: {{ row.pct }}%;"></div>
+            </div>
+            {% endif %}
+          </div>
+          <span class="lb-num primary">{{ row.score }}</span>
+          <span class="lb-num">{{ row.ratio }}</span>
+          <span class="lb-num acc">{{ row.metric }}</span>
+          <span class="sc-rank-wrap">
+            <span class="sc-rank{% if row.is_top3 %} top{% elif not row.ranked %} none{% endif %}">{{ row.rank_text }}</span>
+          </span>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if extra_line %}
+      <div class="sc-note">{{ extra_line }}</div>
+      {% endif %}
+
+      {% if daily_line %}
+      <div class="sc-daily">{{ daily_line }}</div>
+      {% endif %}
+    </section>
+
+    <footer class="cmd-bar">
+      <div class="cmd-items">
+        {% for c in footer_cmds %}
+        <span><code>{{ c.cmd }}</code> {{ c.desc }}</span>
+        {% endfor %}
+      </div>
+      <span class="colophon">{{ colophon }} · 更新于 {{ updated_at }}</span>
+    </footer>
+  </article>
+</body>
+</html>

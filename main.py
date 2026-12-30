@@ -2645,6 +2645,7 @@ class PjskGamesPlugin(Star):
             else:
                 acc = f"{(s['correct_attempts'] * 100.0 / s['attempts']):.1f}%" if s["attempts"] > 0 else "—"
                 lines.append(f"{GAME_LABELS[g]}：{s['score']} 分，{s['correct_attempts']}/{s['attempts']}（{acc}），{rank_txt}")
+        daily_line = ""
         daily_limit = cfg_int(self.config, "daily_play_limit", -1)
         if daily_limit >= 0:
             per_game = cfg_bool(self.config, "daily_limit_per_game", True)
@@ -2653,12 +2654,32 @@ class PjskGamesPlugin(Star):
                 for g in ("song", "card", "jacket", "lyrics", "wordle"):
                     used_g = await asyncio.to_thread(self.db.get_today_plays, uid, plat, g, per_game=True)
                     parts.append(f"{GAME_LABELS[g]} {max(0, daily_limit - used_g)} 次")
-                lines.append("今日剩余：" + "，".join(parts))
+                daily_line = "今日剩余：" + "，".join(parts)
             else:
                 used_all = await asyncio.to_thread(self.db.get_today_plays, uid, plat, "song", per_game=False)
-                lines.append(f"今日剩余：{max(0, daily_limit - used_all)} 次")
+                daily_line = f"今日剩余：{max(0, daily_limit - used_all)} 次"
+            lines.append(daily_line)
         text = "\n".join(lines)
-        if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
+        sc_data = self.html_renderer.build_all_scores_data(title, uid, all_s, daily_line=daily_line)
+        path = await self._try_t2i("score_card.html", sc_data, viewport_width=860, umo=get_normalized_session_id(event))
+        official_kb = (
+            is_official_event(event)
+            and cfg_bool(self.config, "native_buttons_enabled", True)
+            and can_use_native_keyboard(event)
+        )
+        if path:
+            try:
+                if official_kb:
+                    await send_result_safe(event, event.image_result(str(path)))
+                    await self.qq_buttons.send_text(
+                        self.context, event, f"{title} 的 PJSK 战绩", score_buttons(self.config)
+                    )
+                    return
+                yield event.image_result(str(path))
+                return
+            finally:
+                self._cleanup_files(path)
+        if official_kb:
             if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config)):
                 return
         yield event.plain_result(text)
@@ -2684,13 +2705,34 @@ class PjskGamesPlugin(Star):
             lines += [f"作答：{s['attempts']} 次，猜中 {s['correct_attempts']} 次（{acc}）"]
             if game == "song":
                 lines.append(f"连胜：当前 {s['correct_streak']}，最高 {s['max_correct_streak']}")
+        daily_line = ""
         daily_limit = cfg_int(self.config, "daily_play_limit", -1)
         if daily_limit >= 0:
             per_game = cfg_bool(self.config, "daily_limit_per_game", True)
             used_g = await asyncio.to_thread(self.db.get_today_plays, uid, plat, game, per_game=per_game)
-            lines.append(f"今日剩余：{max(0, daily_limit - used_g)} 次")
+            daily_line = f"今日剩余：{max(0, daily_limit - used_g)} 次"
+            lines.append(daily_line)
         text = "\n".join(lines)
-        if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
+        sc_data = self.html_renderer.build_single_score_data(game, title, uid, s, daily_line=daily_line)
+        path = await self._try_t2i("score_card.html", sc_data, viewport_width=860, umo=get_normalized_session_id(event))
+        official_kb = (
+            is_official_event(event)
+            and cfg_bool(self.config, "native_buttons_enabled", True)
+            and can_use_native_keyboard(event)
+        )
+        if path:
+            try:
+                if official_kb:
+                    await send_result_safe(event, event.image_result(str(path)))
+                    await self.qq_buttons.send_text(
+                        self.context, event, f"{title} 的{label}战绩", score_buttons(self.config, game=game)
+                    )
+                    return
+                yield event.image_result(str(path))
+                return
+            finally:
+                self._cleanup_files(path)
+        if official_kb:
             if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config, game=game)):
                 return
         yield event.plain_result(text)

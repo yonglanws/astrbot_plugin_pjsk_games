@@ -326,3 +326,137 @@ class HtmlRenderer:
             "theme": PJSK_THEME,
             "items": items,
         }
+
+    @staticmethod
+    def build_all_scores_data(
+        player_name: str,
+        user_id: str,
+        all_scores: dict[str, dict[str, Any]],
+        *,
+        daily_line: str = "",
+    ) -> dict[str, Any]:
+        order = ("song", "card", "jacket", "lyrics", "wordle")
+        total_score = 0
+        total_att = 0
+        total_cor = 0
+        played_games = 0
+        rows = []
+        for g in order:
+            s = all_scores.get(g) or {}
+            sc = int(s.get("score") or 0)
+            att = int(s.get("attempts") or 0)
+            cor = int(s.get("correct_attempts") or 0)
+            rk = int(s.get("rank") or 0)
+            total_score += sc
+            total_att += att
+            total_cor += cor
+            if att > 0 or sc > 0:
+                played_games += 1
+            is_wordle = g == "wordle"
+            acc = (cor * 100.0 / att) if att > 0 else 0.0
+            if is_wordle:
+                best = int(s.get("best_guesses") or 0)
+                metric = f"最佳 {best} 次" if best > 0 else "—"
+            else:
+                metric = f"{acc:.1f}%" if att > 0 else "—"
+            level = "high" if acc >= 70 else ("mid" if acc >= 40 else "low")
+            rows.append(
+                {
+                    "label": GAME_LABELS.get(g, g),
+                    "score": sc,
+                    "ratio": f"{cor} / {att}",
+                    "metric": metric,
+                    "rank_text": f"#{rk}" if rk > 0 else "未上榜",
+                    "ranked": rk > 0,
+                    "is_top3": 0 < rk <= 3,
+                    "has_bar": (not is_wordle and att > 0),
+                    "pct": round(min(100.0, max(0.0, acc)), 1),
+                    "level": level,
+                }
+            )
+        overall_acc = f"{(total_cor * 100.0 / total_att):.1f}%" if total_att > 0 else "—"
+        masked = mask_user_id(user_id)
+        return {
+            "theme": PJSK_THEME,
+            "title": f"{player_name} 的 PJSK 战绩",
+            "player_name": player_name,
+            "scope_label": "个人战绩 · 五款汇总",
+            "sub_id": f"ID: {masked}" if masked else "",
+            "subtitle": "五款 PJSK 娱乐项目共用题库、昵称与统计账号",
+            "kpis": [
+                {"label": "累计总分", "value": f"{total_score:,}", "sub": "分", "highlight": True},
+                {"label": "猜中 / 作答", "value": f"{total_cor} / {total_att}", "sub": "五款合计", "highlight": False},
+                {"label": "综合正确率", "value": overall_acc, "sub": "按作答次数计", "highlight": False},
+                {"label": "已参与项目", "value": f"{played_games} / 5", "sub": "猜歌/卡/曲绘/歌词/Wordle", "highlight": False},
+            ],
+            "rows": rows,
+            "extra_line": "",
+            "daily_line": daily_line,
+            "footer_cmds": [
+                {"cmd": "猜歌", "desc": "开一局"},
+                {"cmd": "猜歌排行榜", "desc": "看榜单"},
+                {"cmd": "自定义名称", "desc": "改昵称"},
+            ],
+            "colophon": "PJSK 娱乐 · 战绩汇总",
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+
+    @staticmethod
+    def build_single_score_data(
+        game: str,
+        player_name: str,
+        user_id: str,
+        stats: dict[str, Any],
+        *,
+        daily_line: str = "",
+    ) -> dict[str, Any]:
+        label = GAME_LABELS.get(game, game)
+        sc = int(stats.get("score") or 0)
+        att = int(stats.get("attempts") or 0)
+        cor = int(stats.get("correct_attempts") or 0)
+        rk = int(stats.get("rank") or 0)
+        rk_txt = f"第 {rk} 名" if rk > 0 else "未上榜"
+        extra_line = ""
+        if game == "wordle":
+            best = int(stats.get("best_guesses") or 0)
+            sum_g = int(stats.get("sum_guesses") or 0)
+            avg = f"{(sum_g / cor):.1f} 次" if cor > 0 else "—"
+            best_txt = f"{best} 次" if best > 0 else "—"
+            kpis = [
+                {"label": "积分", "value": f"{sc:,}", "sub": "分", "highlight": True},
+                {"label": "全局排名", "value": rk_txt, "sub": label, "highlight": False},
+                {"label": "胜场 / 总局", "value": f"{cor} / {att}", "sub": "Wordle", "highlight": False},
+                {"label": "最佳 / 平均", "value": best_txt, "sub": f"平均 {avg}", "highlight": False},
+            ]
+        else:
+            acc = f"{(cor * 100.0 / att):.1f}%" if att > 0 else "—"
+            kpis = [
+                {"label": "积分", "value": f"{sc:,}", "sub": "分", "highlight": True},
+                {"label": "全局排名", "value": rk_txt, "sub": label, "highlight": False},
+                {"label": "猜中 / 作答", "value": f"{cor} / {att}", "sub": "累计", "highlight": False},
+                {"label": "正确率", "value": acc, "sub": "累计命中率", "highlight": False},
+            ]
+            if game == "song":
+                cur_st = int(stats.get("correct_streak") or 0)
+                max_st = int(stats.get("max_correct_streak") or 0)
+                extra_line = f"当前连胜 {cur_st} 局 · 历史最高连胜 {max_st} 局"
+        masked = mask_user_id(user_id)
+        return {
+            "theme": PJSK_THEME,
+            "title": f"{player_name} 的{label}战绩",
+            "player_name": player_name,
+            "scope_label": f"个人战绩 · {label}",
+            "sub_id": f"ID: {masked}" if masked else "",
+            "subtitle": f"PJSK {label}个人数据",
+            "kpis": kpis,
+            "rows": [],
+            "extra_line": extra_line,
+            "daily_line": daily_line,
+            "footer_cmds": [
+                {"cmd": "pjsk分数", "desc": "五款汇总"},
+                {"cmd": f"{label}排行榜", "desc": "看榜单"},
+                {"cmd": "自定义名称", "desc": "改昵称"},
+            ],
+            "colophon": f"PJSK 娱乐 · {label}战绩",
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }

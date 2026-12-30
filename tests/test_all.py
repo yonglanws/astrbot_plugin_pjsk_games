@@ -1333,3 +1333,34 @@ async def test_t2i_blank_image_detection_retry_and_fallback(tmp_path: Path):
     calls = 0
     res2 = await renderer.render_image(_fake_render, "help_card.html", renderer.build_help_data("日服"))
     assert calls == 2 and res2 is None
+
+
+def test_score_card_templates_render_all_and_single():
+    from astrbot_plugin_pjsk_games.services.html_renderer import HtmlRenderer
+
+    renderer = HtmlRenderer(Path(__file__).resolve().parents[1] / "templates")
+    all_scores = {
+        "song": {"score": 304, "attempts": 372, "correct_attempts": 276, "rank": 1, "correct_streak": 3, "max_correct_streak": 16},
+        "card": {"score": 1200, "attempts": 500, "correct_attempts": 420, "rank": 2},
+        "jacket": {"score": 680, "attempts": 300, "correct_attempts": 240, "rank": 4},
+        "lyrics": {"score": 45, "attempts": 60, "correct_attempts": 45, "rank": 8},
+        "wordle": {"score": 120, "attempts": 10, "correct_attempts": 8, "best_guesses": 2, "sum_guesses": 36, "rank": 0},
+    }
+    html_all = renderer.render_html(
+        "score_card.html",
+        renderer.build_all_scores_data("慵懒午睡", "2155762216", all_scores, daily_line="今日剩余：10 次"),
+    )
+    assert "慵懒午睡" in html_all and "2,349" in html_all and "未上榜" in html_all and "今日剩余" in html_all
+    assert "最佳 2 次" in html_all and "ID: 2155762216" in html_all
+
+    html_song = renderer.render_html(
+        "score_card.html",
+        renderer.build_single_score_data("song", "慵懒午睡", "a" * 32, all_scores["song"]),
+    )
+    assert "当前连胜 3 局" in html_song and "aaaa…aaaa" in html_song
+
+    html_w = renderer.render_html(
+        "score_card.html",
+        renderer.build_single_score_data("wordle", "慵懒午睡", "2155762216", all_scores["wordle"]),
+    )
+    assert "最佳 / 平均" in html_w and "平均 4.5 次" in html_w
