@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 try:
-    from astrbot.api import Star, logger, register
+    from astrbot.api import logger
+    from astrbot.api.star import Star, register
     from astrbot.api.event import AstrMessageEvent, filter
     from astrbot.core.utils.session_waiter import (
         SessionController,

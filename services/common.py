@@ -22,7 +22,7 @@ from urllib.parse import quote
 try:
     from astrbot.api import logger
     from astrbot.api.event import AstrMessageEvent, filter
-    from astrbot.api.event.filter import SessionFilter
+    from astrbot.core.utils.session_waiter import SessionFilter
     import astrbot.api.message_components as Comp
 except ImportError:  # pragma: no cover - 单元测试 stub 兜底
     import logging
