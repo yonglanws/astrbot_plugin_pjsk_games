@@ -765,7 +765,7 @@ async def test_waiters_bonus_notice_and_character_1char_no_burn(tmp_path: Path, 
         # 1-char wrong alias must NOT burn u1's record
         assert [r["user_id"] for r in res_c["records"]] == ["u2"]
         assert kept_timeouts == [2]
-        assert any("小明" in t and "秒内仍可作答" in t for t in sent_texts)
+        assert not any("答对了" in t or "猜中了" in t for t in sent_texts)
 
         sent_texts.clear()
         kept_timeouts.clear()
@@ -787,6 +787,6 @@ async def test_waiters_bonus_notice_and_character_1char_no_burn(tmp_path: Path, 
         )
         assert [w["user_id"] for w in res_o["winners"]] == ["u3"]
         assert kept_timeouts == [2]
-        assert any("小红" in t and "秒内仍可作答" in t for t in sent_texts)
+        assert not any("答对了" in t or "猜中了" in t for t in sent_texts)
     finally:
         await plugin.terminate()

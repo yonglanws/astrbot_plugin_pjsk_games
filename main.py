@@ -1480,8 +1480,6 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_stop_later()))
-                        if not official:
-                            await send_result_safe(ev, ev.plain_result(f"🎉 {self._display_sender_name(ev)} 猜中了！其他玩家 {bonus_sec} 秒内也可补交正确答案！"))
                     else:
                         controller.stop()
                     return
@@ -1727,8 +1725,6 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_end_bonus()))
-                        if not official:
-                            await send_result_safe(ev, ev.plain_result(f"🎉 {uname} 答对了！其他玩家 {bonus_sec} 秒内仍可作答！"))
                     elif bonus_sec == 0:
                         controller.stop()
                 return
@@ -1869,8 +1865,6 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_end_bonus()))
-                        if not official:
-                            await send_result_safe(ev, ev.plain_result(f"🎉 {uname} 答对了！其他玩家 {bonus_sec} 秒内仍可作答！"))
                     elif bonus_sec == 0:
                         controller.stop()
                 return
@@ -1999,8 +1993,6 @@ class PjskGamesPlugin(Star):
                             except Exception:
                                 pass
                         bonus_task = self._track_task(asyncio.create_task(_end_bonus()))
-                        if not official:
-                            await send_result_safe(ev, ev.plain_result(f"🎉 {uname} 答对了！其他玩家 {bonus_sec} 秒内仍可作答！"))
                     elif bonus_sec == 0:
                         controller.stop()
                 return
