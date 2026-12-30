@@ -838,6 +838,9 @@ class PjskGamesPlugin(Star):
             if not options_path:
                 opt_lines = [f"{i}. {o.get('cn') or o.get('title')}" for i, o in enumerate(options, 1)]
                 intro += "\n\n" + "\n".join(opt_lines)
+            audio_sent = await send_result_safe(event, event.chain_result([Comp.Record(file=str(clip_path))]))
+            if not audio_sent:
+                return {"ok": False, "reason": "音频消息发送失败"}
             sent = await self._send_round_intro(
                 event, "song", srv, intro,
                 auto_mode=auto_mode,
@@ -846,9 +849,6 @@ class PjskGamesPlugin(Star):
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
-            audio_sent = await send_result_safe(event, event.chain_result([Comp.Record(file=str(clip_path))]))
-            if not audio_sent:
-                return {"ok": False, "reason": "音频消息发送失败"}
 
             if cfg_bool(self.config, "debug_mode", False):
                 t_name = str(target.get("cn") or target.get("title"))
