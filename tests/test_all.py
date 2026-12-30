@@ -947,3 +947,134 @@ def test_pjsk_session_filter_registers_on_command_event_and_accepts_slash_digits
     assert flt.filter(_Ev("/9 ", handlers=[], at_bot=True)) == "pjsk_lyrics:qq_official:GroupMessage:G1"
     # Unrelated command after registration MUST be skipped
     assert ":skip:" in flt.filter(_Ev("/天气", handlers=[_Handler()], at_bot=True))
+
+
+@pytest.mark.asyncio
+async def test_ux_guards_duplicate_nonstarter_quit_and_bonus_window(tmp_path: Path, monkeypatch):
+    import astrbot_plugin_pjsk_games.main as pjsk_main
+
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    plugin = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "wrong_answer_feedback": True})
+    plugin._characters_by_id = {
+        1: {"fullNameChinese": "星乃一歌", "fullName": "星乃一歌"},
+        2: {"fullNameChinese": "花里实乃理", "fullName": "花里实乃理"},
+    }
+    plugin._char_answer_to_id = {"一歌": 1, "星乃一歌": 1, "实乃理": 2, "花里实乃理": 2}
+    sent_texts: list[str] = []
+
+    class _Ev:
+        def __init__(self, msg: str, uid: str, name: str):
+            self.message_str = msg
+            self._uid = uid
+            self._name = name
+            self.unified_msg_origin = "aiocqhttp:GroupMessage:UX1"
+        def get_sender_id(self): return self._uid
+        def get_sender_name(self): return self._name
+        def get_platform_name(self): return "aiocqhttp"
+        def get_group_id(self): return "UX1"
+        def plain_result(self, text): return text
+        async def send(self, res): sent_texts.append(str(res))
+
+    answers: list[_Ev] = []
+    stopped = False
+
+    def _fake_waiter(timeout=30, **kwargs):
+        def deco(func):
+            async def wrapper(ev, session_filter=None, **kw):
+                nonlocal stopped
+                stopped = False
+                class _Ctrl:
+                    def keep(self, timeout=0): pass
+                    def stop(self):
+                        nonlocal stopped
+                        stopped = True
+                ctrl = _Ctrl()
+                for a in answers:
+                    if stopped:
+                        break
+                    await func(ctrl, a)
+            return wrapper
+        return deco
+
+    monkeypatch.setattr(pjsk_main, "session_waiter", _fake_waiter)
+    try:
+        # Options round: non-starter quit rejected, duplicate wrong guess doesn't burn quota,
+        # winner wins on 2nd real try, bonus-window wrong answer by u2 is NOT recorded.
+        answers[:] = [
+            _Ev("退出本局", "bystander", "路人"),
+            _Ev("2", "u1", "甲"),
+            _Ev("2", "u1", "甲"),  # duplicate! must not consume 2nd chance
+            _Ev("1", "u1", "甲"),  # 2nd real try -> win!
+            _Ev("2", "u2", "乙"),  # wrong in bonus window -> ignored!
+        ]
+        res_o = await plugin._wait_options_round(
+            _Ev("", "starter", "发起"),
+            "aiocqhttp:GroupMessage:UX1",
+            "starter",
+            game="song",
+            options=[
+                {"id": 10, "title": "Song A", "cn": "曲A"},
+                {"id": 11, "title": "Song B", "cn": "曲B"},
+            ],
+            ans_idx=1,
+            timeout=30,
+            per_user_max=2,
+            max_total=5,
+            bonus_sec=5,
+            end_after_bonus=True,
+            auto_mode=False,
+            score_val=1,
+        )
+        assert not res_o["quit_round"]
+        assert [w["user_id"] for w in res_o["winners"]] == ["u1"]
+        assert [r["user_id"] for r in res_o["records"]] == ["u1"]
+        assert any("只有发起者" in t for t in sent_texts)
+        assert any("已经猜过了" in t for t in sent_texts)
+
+        # Card round: duplicate wrong character doesn't burn quota, 2nd try can still win
+        sent_texts.clear()
+        answers[:] = [
+            _Ev("一歌", "u3", "丙"),
+            _Ev("一歌", "u3", "丙"),
+            _Ev("实乃理", "u3", "丙"),
+        ]
+        res_c = await plugin._wait_character_round(
+            _Ev("", "starter", "发起"),
+            "aiocqhttp:GroupMessage:UX1",
+            "starter",
+            target_cid=2,
+            timeout=30,
+            max_total=5,
+            bonus_sec=1,
+            end_after_bonus=True,
+            auto_mode=False,
+            score_val=1,
+        )
+        assert [w["user_id"] for w in res_c["winners"]] == ["u3"]
+        assert any("已经猜过「星乃一歌」" in t for t in sent_texts)
+
+        # Hitting max_total must NOT send contradictory "还剩" right before stop
+        sent_texts.clear()
+        answers[:] = [_Ev("2", "u4", "丁")]
+        res_lim = await plugin._wait_options_round(
+            _Ev("", "starter", "发起"),
+            "aiocqhttp:GroupMessage:UX1",
+            "starter",
+            game="song",
+            options=[
+                {"id": 10, "title": "Song A", "cn": "曲A"},
+                {"id": 11, "title": "Song B", "cn": "曲B"},
+            ],
+            ans_idx=1,
+            timeout=30,
+            per_user_max=2,
+            max_total=1,
+            bonus_sec=1,
+            end_after_bonus=True,
+            auto_mode=False,
+            score_val=1,
+        )
+        assert res_lim["max_wrong_reached"] is True
+        assert not any("还剩" in t for t in sent_texts)
+    finally:
+        await plugin.terminate()

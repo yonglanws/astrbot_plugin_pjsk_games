@@ -625,19 +625,25 @@ class PjskGamesPlugin(Star):
             return await send_result_safe(event, event.plain_result(msg))
 
         if official:
+            cd = cfg_int(self.config, "game_cooldown_seconds", 0, min_val=0)
+            settlement_text = (
+                f"{result_text}\n冷却 {cd} 秒后可再来一局"
+                if cd > 0
+                else result_text
+            )
             ok = False
             if cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
                 ok = await self.qq_buttons.send_text(
                     self.context,
                     event,
-                    result_text,
+                    settlement_text,
                     round_settlement_buttons(self.config, game, server),
                 )
             if not ok:
                 footer = self._make_footer(event, game, server)
-                md = f"{result_text}\n{footer}"
+                md = f"{settlement_text}\n{footer}"
                 pf = build_plain_footer(game, server)
-                plain = f"{result_text}\n{pf}" if pf else result_text
+                plain = f"{settlement_text}\n{pf}" if pf else settlement_text
                 ok = await send_markdown_with_fallback(event, md, plain_fallback=plain)
             if has_img and can_send_passive(event, reserve=0):
                 await send_result_safe(event, event.image_result(str(answer_image_path)))
@@ -832,9 +838,6 @@ class PjskGamesPlugin(Star):
             if not options_path:
                 opt_lines = [f"{i}. {o.get('cn') or o.get('title')}" for i, o in enumerate(options, 1)]
                 intro += "\n\n" + "\n".join(opt_lines)
-            audio_sent = await send_result_safe(event, event.chain_result([Comp.Record(file=str(clip_path))]))
-            if not audio_sent:
-                return {"ok": False, "reason": "音频消息发送失败"}
             sent = await self._send_round_intro(
                 event, "song", srv, intro,
                 auto_mode=auto_mode,
@@ -843,6 +846,9 @@ class PjskGamesPlugin(Star):
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
+            audio_sent = await send_result_safe(event, event.chain_result([Comp.Record(file=str(clip_path))]))
+            if not audio_sent:
+                return {"ok": False, "reason": "音频消息发送失败"}
 
             if cfg_bool(self.config, "debug_mode", False):
                 t_name = str(target.get("cn") or target.get("title"))
@@ -1506,6 +1512,8 @@ class PjskGamesPlugin(Star):
                         if game.forfeit("quit"):
                             quit_round = True
                             controller.stop()
+                    elif want_wrong_fb and not game.won:
+                        await send_result_safe(ev, ev.plain_result("只有发起者可以结束本局"))
                     return
 
                 # 若处于奖励窗口，仅允许补记精确命中目标曲目的赢家
@@ -1739,6 +1747,7 @@ class PjskGamesPlugin(Star):
         winners: list[dict[str, Any]] = []
         winner_keys: set[tuple[str, str]] = set()
         user_attempts: dict[tuple[str, str], int] = {}
+        user_tried_opts: dict[tuple[str, str], set[int]] = {}
         user_wrong_recorded: set[tuple[str, str]] = set()
         user_names: dict[tuple[str, str], str] = {}
         total_wrong = 0
@@ -1770,6 +1779,8 @@ class PjskGamesPlugin(Star):
                 if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
                     quit_round = True
                     controller.stop()
+                elif want_wrong_fb and first_win_time is None:
+                    await send_result_safe(ev, ev.plain_result("只有发起者可以结束本局"))
                 return
 
             # 判定是编号还是选项歌名
@@ -1805,15 +1816,24 @@ class PjskGamesPlugin(Star):
                 return
 
             uname = self._display_sender_name(ev)
-            user_names[key] = uname
+            is_correct = chosen_idx == ans_idx
+            if not is_correct and first_win_time is not None:
+                return
+
             cnt = user_attempts.get(key, 0)
             if cnt >= per_user_max:
                 if want_wrong_fb and first_win_time is None:
                     await send_result_safe(ev, ev.plain_result(f"{uname}，你本轮的 {per_user_max} 次机会已用完"))
                 return
+            if not is_correct and chosen_idx in user_tried_opts.get(key, ()):
+                if want_wrong_fb:
+                    await send_result_safe(ev, ev.plain_result(f"{chosen_idx} 号已经猜过了，换一个吧"))
+                return
+
+            user_names[key] = uname
             user_attempts[key] = cnt + 1
 
-            if chosen_idx == ans_idx:
+            if is_correct:
                 winner_keys.add(key)
                 winners.append({"user_id": uid, "platform_name": plat, "name": uname})
                 if first_win_time is None:
@@ -1835,14 +1855,17 @@ class PjskGamesPlugin(Star):
                         controller.stop()
                 return
 
+            user_tried_opts.setdefault(key, set()).add(chosen_idx)
+
             # 答错
             total_wrong += 1
             user_wrong_recorded.add(key)
-            if want_wrong_fb and first_win_time is None:
+            hits_limit = max_total > 0 and total_wrong >= max_total
+            if want_wrong_fb and not hits_limit:
                 rem = max(0, per_user_max - user_attempts[key])
                 rem_tip = f"还剩 {rem} 次" if rem > 0 else "次数用完了"
                 await send_result_safe(ev, ev.plain_result(f"没猜对，{rem_tip}"))
-            if max_total > 0 and first_win_time is None and total_wrong >= max_total:
+            if hits_limit:
                 max_wrong_reached = True
                 controller.stop()
 
@@ -1899,6 +1922,7 @@ class PjskGamesPlugin(Star):
         winner_keys: set[tuple[str, str]] = set()
         user_wrong_burned: set[tuple[str, str]] = set()
         user_guess_counts: dict[tuple[str, str], int] = {}
+        user_tried_chars: dict[tuple[str, str], set[int]] = {}
         user_names: dict[tuple[str, str], str] = {}
         per_user_cap = max(3, cfg_int(self.config, "max_guesses_per_user", 2, min_val=1, max_val=10))
         total_attempts = 0
@@ -1929,6 +1953,8 @@ class PjskGamesPlugin(Star):
                 if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
                     quit_round = True
                     controller.stop()
+                elif want_wrong_fb and first_win_time is None:
+                    await send_result_safe(ev, ev.plain_result("只有发起者可以结束本局"))
                 return
 
             norm = normalize_text(cleaned)
@@ -1946,15 +1972,27 @@ class PjskGamesPlugin(Star):
                 return
 
             uname = self._display_sender_name(ev)
-            user_names[key] = uname
+            is_correct = cid == target_cid
+            if not is_correct and first_win_time is not None:
+                return
+
             used = user_guess_counts.get(key, 0)
             if used >= per_user_cap:
                 if want_wrong_fb and first_win_time is None:
                     await send_result_safe(ev, ev.plain_result(f"{uname}，你本轮的 {per_user_cap} 次机会已用完"))
                 return
+
+            guessed_info = self._characters_by_id.get(cid, {})
+            guessed_label = str(guessed_info.get("fullNameChinese") or guessed_info.get("fullName") or cleaned)
+            if not is_correct and cid in user_tried_chars.get(key, ()):
+                if want_wrong_fb:
+                    await send_result_safe(ev, ev.plain_result(f"已经猜过「{guessed_label}」了，换一个吧"))
+                return
+
+            user_names[key] = uname
             user_guess_counts[key] = used + 1
 
-            if cid == target_cid:
+            if is_correct:
                 winner_keys.add(key)
                 winners.append({"user_id": uid, "platform_name": plat, "name": uname})
                 if first_win_time is None:
@@ -1976,19 +2014,21 @@ class PjskGamesPlugin(Star):
                         controller.stop()
                 return
 
+            user_tried_chars.setdefault(key, set()).add(cid)
+
             # 每人每局只扣一次全局尝试
-            guessed_info = self._characters_by_id.get(cid, {})
-            guessed_label = str(guessed_info.get("fullNameChinese") or guessed_info.get("fullName") or cleaned)
-            if want_wrong_fb and first_win_time is None:
-                rem = max(0, per_user_cap - user_guess_counts[key])
-                rem_tip = f"还剩 {rem} 次" if rem > 0 else "次数用完了"
-                await send_result_safe(ev, ev.plain_result(f"不是「{guessed_label}」，{rem_tip}"))
+            hits_limit = False
             if key not in user_wrong_burned:
                 user_wrong_burned.add(key)
                 total_attempts += 1
-                if max_total > 0 and first_win_time is None and total_attempts >= max_total:
-                    max_wrong_reached = True
-                    controller.stop()
+                hits_limit = max_total > 0 and total_attempts >= max_total
+            if want_wrong_fb and not hits_limit:
+                rem = max(0, per_user_cap - user_guess_counts[key])
+                rem_tip = f"还剩 {rem} 次" if rem > 0 else "次数用完了"
+                await send_result_safe(ev, ev.plain_result(f"不是「{guessed_label}」，{rem_tip}"))
+            if hits_limit:
+                max_wrong_reached = True
+                controller.stop()
 
         try:
             await waiter(event, session_filter=wfilter)
@@ -2072,6 +2112,8 @@ class PjskGamesPlugin(Star):
                 if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
                     quit_round = True
                     controller.stop()
+                elif want_wrong_fb and first_win_time is None:
+                    await send_result_safe(ev, ev.plain_result("只有发起者可以结束本局"))
                 return
 
             key = (uid, plat)
@@ -2106,24 +2148,28 @@ class PjskGamesPlugin(Star):
                 return
 
             # 仅当玩家精确猜了另一首歌时才计入错误尝试（避免群聊闲聊误扣分/烧次数）
+            if first_win_time is not None:
+                return
             norm = normalize_text(cleaned)
             if norm in exact_ids:
                 uname = self._display_sender_name(ev)
                 user_names[key] = uname
                 wrong_msgs += 1
-                if want_wrong_fb and first_win_time is None:
+                hits_limit = False
+                if key not in user_wrong_burned:
+                    user_wrong_burned.add(key)
+                    total_attempts += 1
+                    hits_limit = max_total > 0 and total_attempts >= max_total
+                if want_wrong_fb and not hits_limit:
                     hint_line = ""
                     cat = str(target_song.get("category") or "").strip()
                     if wrong_msgs >= 3 and not hint_sent and cat and cat != "未知":
                         hint_sent = True
                         hint_line = f"\n提示：乐曲分类是「{cat}」"
                     await send_result_safe(ev, ev.plain_result(f"不是《{cleaned}》{hint_line}"))
-                if key not in user_wrong_burned:
-                    user_wrong_burned.add(key)
-                    total_attempts += 1
-                    if max_total > 0 and first_win_time is None and total_attempts >= max_total:
-                        max_wrong_reached = True
-                        controller.stop()
+                if hits_limit:
+                    max_wrong_reached = True
+                    controller.stop()
 
         try:
             await waiter(event, session_filter=wfilter)
@@ -2338,6 +2384,18 @@ class PjskGamesPlugin(Star):
             else:
                 acc = f"{(s['correct_attempts'] * 100.0 / s['attempts']):.1f}%" if s["attempts"] > 0 else "—"
                 lines.append(f"{GAME_LABELS[g]}：{s['score']} 分，{s['correct_attempts']}/{s['attempts']}（{acc}），{rank_txt}")
+        daily_limit = cfg_int(self.config, "daily_play_limit", -1)
+        if daily_limit >= 0:
+            per_game = cfg_bool(self.config, "daily_limit_per_game", True)
+            if per_game:
+                parts = []
+                for g in ("song", "card", "jacket", "lyrics", "wordle"):
+                    used_g = await asyncio.to_thread(self.db.get_today_plays, uid, plat, g, per_game=True)
+                    parts.append(f"{GAME_LABELS[g]} {max(0, daily_limit - used_g)} 次")
+                lines.append("今日剩余：" + "，".join(parts))
+            else:
+                used_all = await asyncio.to_thread(self.db.get_today_plays, uid, plat, "song", per_game=False)
+                lines.append(f"今日剩余：{max(0, daily_limit - used_all)} 次")
         text = "\n".join(lines)
         if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
             if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config)):
@@ -2365,6 +2423,11 @@ class PjskGamesPlugin(Star):
             lines += [f"作答：{s['attempts']} 次，猜中 {s['correct_attempts']} 次（{acc}）"]
             if game == "song":
                 lines.append(f"连胜：当前 {s['correct_streak']}，最高 {s['max_correct_streak']}")
+        daily_limit = cfg_int(self.config, "daily_play_limit", -1)
+        if daily_limit >= 0:
+            per_game = cfg_bool(self.config, "daily_limit_per_game", True)
+            used_g = await asyncio.to_thread(self.db.get_today_plays, uid, plat, game, per_game=per_game)
+            lines.append(f"今日剩余：{max(0, daily_limit - used_g)} 次")
         text = "\n".join(lines)
         if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
             if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config, game=game)):
