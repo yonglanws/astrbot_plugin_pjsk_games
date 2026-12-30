@@ -114,6 +114,7 @@ from .services.lyrics_service import (
     select_snippet_pairs,
 )
 from .services.master_data_service import MasterDataService
+from .services.migrate_legacy import auto_migrate_if_empty
 from .services.qq_buttons import (
     NativeKeyboardSender,
     can_use_native_keyboard,
@@ -295,6 +296,16 @@ class PjskGamesPlugin(Star):
             self._stopping = False
             await asyncio.to_thread(self.assets.ensure_dirs)
             await asyncio.to_thread(self.db.init_db)
+            try:
+                await asyncio.to_thread(
+                    auto_migrate_if_empty,
+                    self.data_dir.parent,
+                    Path(self.db.db_path),
+                    self.prefs_path,
+                    self.data_dir / "migration_done.json",
+                )
+            except Exception as exc:
+                logger.warning(f"[pjsk_games] 自动迁移旧数据失败（不影响正常启动，可手动运行 migrate_legacy.py）: {exc}")
             await asyncio.to_thread(self._load_characters_sync)
             await asyncio.to_thread(self._load_server_prefs_sync)
             await self.master.start()

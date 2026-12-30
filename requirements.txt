@@ -3,4 +3,5 @@ pilmoji
 aiohttp>=3.8
 aiosqlite
 pydub
+jinja2>=3.1
 emoji<2.0.0,>=1.0.0

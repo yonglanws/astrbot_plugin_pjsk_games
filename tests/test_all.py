@@ -149,6 +149,46 @@ def test_lossless_five_db_migration_and_idempotency(tmp_path: Path):
         db.close_all()
 
 
+def test_migration_candidate_dirs_missing_bindings_safe_merge_and_auto(tmp_path: Path):
+    from astrbot_plugin_pjsk_games.services.migrate_legacy import auto_migrate_if_empty
+
+    # 使用 astrbot_plugin_* 完整目录名且故意省略 account_bindings 表
+    song_dir = tmp_path / "astrbot_plugin_pjsk_guess_song"
+    song_dir.mkdir(parents=True)
+    sdb = song_dir / "guess_song_data.db"
+    c = sqlite3.connect(sdb)
+    c.execute("CREATE TABLE user_stats (user_id TEXT, user_name TEXT, platform_name TEXT, score INTEGER, attempts INTEGER, correct_attempts INTEGER, PRIMARY KEY (user_id, platform_name))")
+    c.execute("INSERT INTO user_stats VALUES ('u1', '一歌', 'aiocqhttp', 10, 12, 10)")
+    c.commit()
+    c.close()
+
+    target = tmp_path / "astrbot_plugin_pjsk_games" / "pjsk_games.db"
+    prefs = tmp_path / "astrbot_plugin_pjsk_games" / "session_servers.json"
+    marker = tmp_path / "astrbot_plugin_pjsk_games" / "migration_done.json"
+
+    # dry-run 不创建目标库
+    dry = migrate_all_legacy(tmp_path, target, prefs, dry_run=True)
+    assert dry["dry_run"] is True and dry["games"]["song"]["score_sum"] == 10
+    assert not target.exists()
+
+    # 首次启动自动迁移
+    res = auto_migrate_if_empty(tmp_path, target, prefs, marker)
+    assert res is not None and res["games"]["song"]["verified"] is True
+    assert marker.is_file()
+    # 再次调用自动迁移直接跳过
+    assert auto_migrate_if_empty(tmp_path, target, prefs, marker) is None
+
+    # 模拟迁移后玩家在新库又赢了分，再次安全迁移绝不能回滚降分
+    db = DatabaseService(target)
+    try:
+        db.record_round_results("song", [{"user_id": "u1", "platform_name": "aiocqhttp", "user_name": "一歌", "score_delta": 5, "attempts_delta": 1, "correct_delta": 1}])
+    finally:
+        db.close_all()
+
+    res2 = migrate_all_legacy(tmp_path, target, prefs, overwrite=False)
+    assert res2["games"]["song"]["score_sum"] == 15
+
+
 def test_db_atomic_daily_reserve_binding_and_ranking(tmp_path: Path):
     db = DatabaseService(tmp_path / "pjsk_games.db")
     db.init_db()
