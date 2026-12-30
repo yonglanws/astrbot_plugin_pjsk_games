@@ -29,7 +29,7 @@ except ImportError:  # pragma: no cover
 from .common import SERVER_JP, SERVER_SC, atomic_write_bytes, atomic_write_text, cfg_float, normalize_text
 from .http_client import HttpClient
 
-DERIVED_RULE = 10
+DERIVED_RULE = 11
 
 _GITHUB_REPOS = {
     SERVER_JP: "Team-Haruki/haruki-sekai-master",
@@ -109,7 +109,13 @@ def _parse_translation_map(raw: Any) -> dict[str, str]:
     out: dict[str, str] = {}
     if not isinstance(raw, dict):
         return out
-    for k, v in raw.items():
+    # 兼容 translation.exmeaning.com 的 {"artist": {...}, "title": {...}, "vocalCaption": {...}} 封装格式
+    maybe_titles = raw.get("title")
+    if isinstance(maybe_titles, dict) and not any(k in maybe_titles for k in ("zh", "cn", "zh-CN")):
+        src = maybe_titles
+    else:
+        src = raw
+    for k, v in src.items():
         if isinstance(v, dict):
             cn = v.get("zh") or v.get("cn") or v.get("zh-CN") or ""
         else:
@@ -119,10 +125,23 @@ def _parse_translation_map(raw: Any) -> dict[str, str]:
     return out
 
 
+def _extract_music_id(item: dict[str, Any]) -> Optional[int]:
+    for key in ("music_id", "musicId", "id"):
+        raw_mid = item.get(key)
+        if raw_mid is not None:
+            try:
+                return int(raw_mid)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 def _parse_moesekai_alias_map(raw: Any) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
+    # 兼容 moesekai / 内置 aliases.json 的 {"generated_at": ..., "source": ..., "musics": [...]} 封装格式
+    items = raw["musics"] if isinstance(raw, dict) and isinstance(raw.get("musics"), list) else raw
+    if isinstance(items, dict):
+        for k, v in items.items():
             try:
                 mid = int(k)
             except (TypeError, ValueError):
@@ -136,13 +155,12 @@ def _parse_moesekai_alias_map(raw: Any) -> dict[int, list[str]]:
                     vals = [_clean_line(x) for x in al if isinstance(x, str) and _clean_line(x)]
             if vals:
                 out[mid] = vals
-    elif isinstance(raw, list):
-        for item in raw:
+    elif isinstance(items, list):
+        for item in items:
             if not isinstance(item, dict):
                 continue
-            try:
-                mid = int(item.get("musicId") or item.get("id"))
-            except (TypeError, ValueError):
+            mid = _extract_music_id(item)
+            if mid is None:
                 continue
             al = item.get("aliases") or item.get("alias") or []
             if isinstance(al, list):
@@ -154,12 +172,16 @@ def _parse_moesekai_alias_map(raw: Any) -> dict[int, list[str]]:
 
 def _parse_bpm_map(raw: Any) -> dict[int, int]:
     out: dict[int, int] = {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
+    # 兼容 moesekai 的 {"generated_at": ..., "songs": [{"music_id": ..., "bpm": ...}]} 封装格式
+    items = raw["songs"] if isinstance(raw, dict) and isinstance(raw.get("songs"), list) else raw
+    if isinstance(items, dict):
+        for k, v in items.items():
             try:
                 mid = int(k)
                 if isinstance(v, dict):
                     val = v.get("bpm") or v.get("value")
+                    if val is None and isinstance(v.get("bpms"), list) and v["bpms"]:
+                        val = v["bpms"][0]
                 else:
                     val = v
                 bpm = int(round(float(val)))
@@ -167,13 +189,18 @@ def _parse_bpm_map(raw: Any) -> dict[int, int]:
                     out[mid] = bpm
             except (TypeError, ValueError):
                 continue
-    elif isinstance(raw, list):
-        for item in raw:
+    elif isinstance(items, list):
+        for item in items:
             if not isinstance(item, dict):
                 continue
+            mid = _extract_music_id(item)
+            if mid is None:
+                continue
             try:
-                mid = int(item.get("musicId") or item.get("id"))
-                bpm = int(round(float(item.get("bpm") or 0)))
+                val = item.get("bpm")
+                if val is None and isinstance(item.get("bpms"), list) and item["bpms"]:
+                    val = item["bpms"][0]
+                bpm = int(round(float(val or 0)))
                 if bpm > 0:
                     out[mid] = bpm
             except (TypeError, ValueError):
@@ -533,19 +560,25 @@ class MasterDataService:
             except Exception as exc:
                 logger.warning(f"[pjsk_games] 读取 meta.json 失败: {exc}")
 
-        # 读取 extras 缓存
+        # 读取 extras 缓存（兼容原始封装格式与归一化平铺字典）
         for key, target_name in (("translation", "translation_music.json"), ("alias", "alias.json"), ("bpm", "bpm.json")):
             p = self._extras_dir() / target_name
             if not p.is_file():
                 continue
             try:
                 obj = json.loads(p.read_text("utf-8-sig"))
-                if key == "translation" and isinstance(obj, dict):
-                    self._translations = {str(k): str(v) for k, v in obj.items()}
-                elif key == "alias" and isinstance(obj, dict):
-                    self._aliases = {int(k): list(v) for k, v in obj.items() if str(k).isdigit() and isinstance(v, list)}
-                elif key == "bpm" and isinstance(obj, dict):
-                    self._bpms = {int(k): int(v) for k, v in obj.items() if str(k).isdigit()}
+                if key == "translation":
+                    parsed_t = _parse_translation_map(obj)
+                    if parsed_t:
+                        self._translations = parsed_t
+                elif key == "alias":
+                    parsed_a = _parse_moesekai_alias_map(obj)
+                    if parsed_a:
+                        self._aliases = parsed_a
+                elif key == "bpm":
+                    parsed_b = _parse_bpm_map(obj)
+                    if parsed_b:
+                        self._bpms = parsed_b
             except Exception as exc:
                 logger.warning(f"[pjsk_games] 读取 extras/{target_name} 失败: {exc}")
 

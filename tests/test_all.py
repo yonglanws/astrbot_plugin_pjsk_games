@@ -41,8 +41,12 @@ from astrbot_plugin_pjsk_games.services.lyrics_service import (
     select_snippet_pairs,
 )
 from astrbot_plugin_pjsk_games.services.master_data_service import (
+    DERIVED_RULE,
     MasterDataService,
     _build_derived_songs_sync,
+    _parse_bpm_map,
+    _parse_moesekai_alias_map,
+    _parse_translation_map,
 )
 from astrbot_plugin_pjsk_games.services.migrate_legacy import migrate_all_legacy
 from astrbot_plugin_pjsk_games.services.render_service import RenderService
@@ -281,6 +285,73 @@ def test_common_security_and_official_helpers():
     assert "/退出自动模式" in aliases and "退出" not in aliases
 
 
+def test_master_extras_envelopes_and_startup_rebuild(tmp_path: Path):
+    # 生产真实 envelope 格式
+    t_env = {
+        "artist": {"kz": "kz"},
+        "title": {"Tell Your World": "传达给你的世界", "ロキ": "罗辑"},
+        "vocalCaption": {"sekai": "世界"},
+    }
+    assert _parse_translation_map(t_env) == {"Tell Your World": "传达给你的世界", "ロキ": "罗辑"}
+    # 平铺格式与同名曲目 title 兜底
+    assert _parse_translation_map({"title": {"zh": "标题曲"}, "abc": "甲"}) == {"title": "标题曲", "abc": "甲"}
+
+    a_env = {
+        "generated_at": "2026-03-26T02:02:16Z",
+        "source": {},
+        "musics": [{"music_id": 1, "title": "Tell Your World", "aliases": ["tyw", "谷歌"]}],
+    }
+    assert _parse_moesekai_alias_map(a_env) == {1: ["tyw", "谷歌"]}
+    assert _parse_moesekai_alias_map({"1": ["tyw"]}) == {1: ["tyw"]}
+    assert _parse_moesekai_alias_map([{"musicId": 2, "aliases": ["rk"]}]) == {2: ["rk"]}
+
+    b_env = {
+        "generated_at": "2026-03-26T02:02:16Z",
+        "songs": [
+            {"music_id": 1, "title": "Tell Your World", "bpm": 150.0, "bpms": [150.0]},
+            {"music_id": 2, "title": "NoScalar", "bpms": [182.6]},
+        ],
+    }
+    assert _parse_bpm_map(b_env) == {1: 150, 2: 183}
+    assert _parse_bpm_map({"1": 150}) == {1: 150}
+
+    # 真实内置 resources/aliases.json 解析校验
+    bundled_aliases = json.loads((PLUGIN_DIR / "resources" / "aliases.json").read_text("utf-8-sig"))
+    parsed_bundled = _parse_moesekai_alias_map(bundled_aliases)
+    assert len(parsed_bundled) > 500
+    assert "tyw" in parsed_bundled[1]
+
+    # _load_startup_sync 读取 envelope extras 并因 derived_rule 升级自动重建 derived_songs.json
+    extras = tmp_path / "masterdata" / "extras"
+    jp_dir = tmp_path / "masterdata" / "jp"
+    extras.mkdir(parents=True)
+    jp_dir.mkdir(parents=True)
+    (extras / "translation_music.json").write_text(json.dumps(t_env, ensure_ascii=False), "utf-8")
+    (extras / "alias.json").write_text(json.dumps(a_env, ensure_ascii=False), "utf-8")
+    (extras / "bpm.json").write_text(json.dumps(b_env, ensure_ascii=False), "utf-8")
+    (jp_dir / "musics.json").write_text(
+        json.dumps([{"id": 1, "title": "Tell Your World", "assetbundleName": "jacket_s_001"}], ensure_ascii=False),
+        "utf-8",
+    )
+    (jp_dir / "derived_songs.json").write_text(json.dumps([{"id": 1, "title": "Tell Your World", "cn": "", "aliases": [], "bpm": 0}]), "utf-8")
+    (tmp_path / "masterdata" / "meta.json").write_text(
+        json.dumps({"servers": {"jp": {"derived_rule": 10, "data_version": "7.2.0.51"}}, "extras": {}}),
+        "utf-8",
+    )
+
+    class _DummyHttp:
+        pass
+
+    mds = MasterDataService(tmp_path, PLUGIN_DIR / "resources", {}, _DummyHttp())
+    mds._load_startup_sync()
+    song = mds.get_songs("jp")[0]
+    assert song["cn"] == "传达给你的世界"
+    assert song["aliases"] == ["tyw", "谷歌"]
+    assert song["bpm"] == 150
+    saved_meta = json.loads((tmp_path / "masterdata" / "meta.json").read_text("utf-8"))
+    assert saved_meta["servers"]["jp"]["derived_rule"] == DERIVED_RULE
+
+
 def test_master_derived_worldlink_and_empty_cn():
     songs = _build_derived_songs_sync(
         "jp",
@@ -402,8 +473,8 @@ async def test_master_data_checked_at_vs_updated_at_and_partial_alias(tmp_path: 
             "bpm": {"updated_at": 9999999999.0},
         },
         "servers": {
-            "jp": {"data_version": "7.2.0.51", "version": "7.2.0.51", "updated_at": 12345.0, "checked_at": 1.0, "derived_rule": 10},
-            "sc": {"data_version": "7.2.0.51", "version": "7.2.0.51", "updated_at": 12345.0, "checked_at": 1.0, "derived_rule": 10},
+            "jp": {"data_version": "7.2.0.51", "version": "7.2.0.51", "updated_at": 12345.0, "checked_at": 1.0, "derived_rule": DERIVED_RULE},
+            "sc": {"data_version": "7.2.0.51", "version": "7.2.0.51", "updated_at": 12345.0, "checked_at": 1.0, "derived_rule": DERIVED_RULE},
         },
     }
     res = await mds.refresh_if_stale(force=False)
