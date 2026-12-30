@@ -790,3 +790,75 @@ async def test_waiters_bonus_notice_and_character_1char_no_burn(tmp_path: Path, 
         assert not any("答对了" in t or "猜中了" in t for t in sent_texts)
     finally:
         await plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_native_qq_buttons_layout_fallback_and_passive_budget(tmp_path: Path, monkeypatch):
+    from astrbot_plugin_pjsk_games import main as pjsk_main
+    from astrbot_plugin_pjsk_games.services.qq_buttons import (
+        NativeKeyboardSender,
+        build_keyboard_payload,
+        round_intro_buttons,
+        round_settlement_buttons,
+    )
+
+    p12 = build_keyboard_payload(round_intro_buttons(options_count=12))
+    assert p12 is not None and len(p12["content"]["rows"]) == 4
+    assert [b["render_data"]["label"] for b in p12["content"]["rows"][0]["buttons"]] == ["1", "2", "3", "4"]
+    assert p12["content"]["rows"][3]["buttons"][0]["action"]["data"] == "/退出本局"
+
+    p10 = build_keyboard_payload(round_intro_buttons(options_count=10, auto_mode=True))
+    assert p10 is not None and len(p10["content"]["rows"]) == 3
+    assert len(p10["content"]["rows"][0]["buttons"]) == 5
+    assert [b["render_data"]["label"] for b in p10["content"]["rows"][2]["buttons"]] == ["退出本局", "退出自动"]
+
+    ps = build_keyboard_payload(round_settlement_buttons({"quick_entries": ["猜歌", "猜卡面", "猜曲绘", "歌词猜曲", "Wordle"]}, "song", "jp"))
+    assert ps is not None and len(ps["content"]["rows"]) == 2
+    assert all(b["action"]["type"] == 2 for row in ps["content"]["rows"] for b in row["buttons"])
+
+    # Mock botpy group API: verify msg_type=2 + keyboard first, and 40054005 doesn't block future calls
+    calls: list[dict] = []
+
+    class _FakeApi:
+        async def post_group_message(self, **kw):
+            calls.append(kw)
+            if len(calls) == 1:
+                raise RuntimeError("code=40054005 content security")
+            return {"id": "m1"}
+
+    class _FakeOfficialGroupEv:
+        unified_msg_origin = "qq_official:GroupMessage:G1"
+        def __init__(self):
+            self.extras = {}
+            self.bot = type("Bot", (), {"api": _FakeApi()})()
+            self.message_obj = type("MO", (), {"message_id": "mid1", "raw_message": None})()
+        def get_platform_name(self): return "qq_official"
+        def get_platform_id(self): return "p1"
+        def get_self_id(self): return "b1"
+        def get_group_id(self): return "G1"
+        def get_extra(self, k, d=None): return self.extras.get(k, d)
+        def set_extra(self, k, v): self.extras[k] = v
+        def chain_result(self, c): return ("chain", c)
+        def plain_result(self, t): return ("plain", t)
+        async def send(self, r): pass
+
+    sender = NativeKeyboardSender()
+    ev = _FakeOfficialGroupEv()
+    assert await sender.send_text(None, ev, "测试", round_intro_buttons(options_count=12)) is False
+    # 40054005 is message-scoped so buttons must NOT be permanently blocked
+    assert await sender.send_text(None, ev, "测试2", round_intro_buttons(options_count=12)) is True
+    assert calls[1]["msg_type"] == 2 and "keyboard" in calls[1]
+    assert ev.get_extra("_passive_sends_used") == 1
+
+    # Verify _send_round_intro sends media + native kb and counts passive sends accurately
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    plugin = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "native_buttons_enabled": True})
+    try:
+        ev2 = _FakeOfficialGroupEv()
+        calls.clear()
+        ok = await plugin._send_round_intro(ev2, "song", "jp", "开局", media_comp="IMG", options_count=12)
+        assert ok is True
+        assert len(calls) == 1 and calls[0]["msg_type"] == 2 and len(calls[0]["keyboard"]["content"]["rows"]) == 4
+        assert ev2.get_extra("_passive_sends_used") == 2
+    finally:
+        await plugin.terminate()

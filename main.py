@@ -113,6 +113,13 @@ from .services.lyrics_service import (
     select_snippet_pairs,
 )
 from .services.master_data_service import MasterDataService
+from .services.qq_buttons import (
+    NativeKeyboardSender,
+    can_use_native_keyboard,
+    round_intro_buttons,
+    round_settlement_buttons,
+    score_buttons,
+)
 from .services.render_service import RenderService
 from .services.stats_service import StatsService
 from .services.wordle_service import (
@@ -210,6 +217,7 @@ class PjskGamesPlugin(Star):
         )
         self.render = RenderService(self.resources_dir, self.output_dir)
         self.html_renderer = HtmlRenderer(self.plugin_dir / "templates")
+        self.qq_buttons = NativeKeyboardSender()
         self.stats = StatsService(self.config, self.http)
         self.master = MasterDataService(
             self.data_dir,
@@ -492,8 +500,9 @@ class PjskGamesPlugin(Star):
         *,
         auto_mode: bool = False,
         media_comp: Any = None,
+        options_count: int = 0,
     ) -> bool:
-        """发送开局提示（与可选图片合并以节约 QQ 官机 5 条被动回复预算）。"""
+        """发送开局提示（QQ 官机优先发送原生指令按钮 keyboard，自动回退 markdown/纯文本）。"""
         official = is_official_event(event)
         if official:
             sid = get_official_self_id(event)
@@ -501,10 +510,35 @@ class PjskGamesPlugin(Star):
             if auto_mode:
                 btns.append(build_connect_link("退出自动模式", self.config, show="退出自动", self_id=sid))
             md = f"{text}\n" + "  ".join(btns)
+            use_native = (
+                cfg_bool(self.config, "native_buttons_enabled", True)
+                and can_use_native_keyboard(event)
+            )
             if media_comp is not None:
-                # 优先将提示与图片合为一条消息以省被动额度
+                if use_native and not auto_mode and can_send_passive(event, reserve=1):
+                    img_ok = await send_result_safe(event, event.chain_result([media_comp]))
+                    if img_ok:
+                        kb_ok = await self.qq_buttons.send_text(
+                            self.context,
+                            event,
+                            text,
+                            round_intro_buttons(options_count=options_count, auto_mode=auto_mode),
+                        )
+                        if kb_ok:
+                            return True
+                        return await send_markdown_with_fallback(event, md, plain_fallback=text)
+                # 兜底或自动模式：合为一条消息以节省被动回复额度
                 ok = await send_result_safe(event, event.chain_result([Comp.Plain(text + "\n"), media_comp]))
                 if ok:
+                    return True
+            if use_native:
+                kb_ok = await self.qq_buttons.send_text(
+                    self.context,
+                    event,
+                    text,
+                    round_intro_buttons(options_count=options_count, auto_mode=auto_mode),
+                )
+                if kb_ok:
                     return True
             return await send_markdown_with_fallback(event, md, plain_fallback=text, force_plain=auto_mode)
 
@@ -561,10 +595,19 @@ class PjskGamesPlugin(Star):
             return await send_result_safe(event, event.plain_result(msg))
 
         if official:
-            footer = self._make_footer(event, game, server)
-            md = f"{result_text}\n{footer}"
-            plain = f"{result_text}\n{build_plain_footer(game, server)}"
-            ok = await send_markdown_with_fallback(event, md, plain_fallback=plain)
+            ok = False
+            if cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
+                ok = await self.qq_buttons.send_text(
+                    self.context,
+                    event,
+                    result_text,
+                    round_settlement_buttons(self.config, game, server),
+                )
+            if not ok:
+                footer = self._make_footer(event, game, server)
+                md = f"{result_text}\n{footer}"
+                plain = f"{result_text}\n{build_plain_footer(game, server)}"
+                ok = await send_markdown_with_fallback(event, md, plain_fallback=plain)
             if has_img and can_send_passive(event, reserve=0):
                 await send_result_safe(event, event.image_result(str(answer_image_path)))
             return ok
@@ -767,6 +810,7 @@ class PjskGamesPlugin(Star):
                 event, "song", srv, intro,
                 auto_mode=auto_mode,
                 media_comp=Comp.Image(file=str(options_path)) if options_path else None,
+                options_count=len(options),
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
@@ -1246,6 +1290,7 @@ class PjskGamesPlugin(Star):
                 event, "lyrics", srv, intro,
                 auto_mode=auto_mode,
                 media_comp=Comp.Image(file=str(options_path)) if options_path else None,
+                options_count=len(options),
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
@@ -2229,7 +2274,11 @@ class PjskGamesPlugin(Star):
             else:
                 acc = f"{(s['correct_attempts'] * 100.0 / s['attempts']):.1f}%" if s["attempts"] > 0 else "—"
                 lines.append(f"• {GAME_LABELS[g]}：{s['score']}分 | {s['correct_attempts']}/{s['attempts']} ({acc}) | #{s['rank'] or '未上榜'}")
-        yield event.plain_result("\n".join(lines))
+        text = "\n".join(lines)
+        if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
+            if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config)):
+                return
+        yield event.plain_result(text)
 
     async def _show_single_score(self, event: AstrMessageEvent, game: str):
         ok, msg, _, uid, plat = await self._guard_common(event)
@@ -2251,7 +2300,11 @@ class PjskGamesPlugin(Star):
             lines += [f"作答/猜中：{s['attempts']}/{s['correct_attempts']}（{acc}）"]
             if game == "song":
                 lines.append(f"当前连胜：{s['correct_streak']} | 最高连胜：{s['max_correct_streak']}")
-        yield event.plain_result("\n".join(lines))
+        text = "\n".join(lines)
+        if is_official_event(event) and cfg_bool(self.config, "native_buttons_enabled", True) and can_use_native_keyboard(event):
+            if await self.qq_buttons.send_text(self.context, event, text, score_buttons(self.config, game=game)):
+                return
+        yield event.plain_result(text)
 
     @command("猜歌分数", alias=("gsscore", "我的猜歌分数", "猜歌个人分数"))
     async def cmd_song_score(self, event: AstrMessageEvent):

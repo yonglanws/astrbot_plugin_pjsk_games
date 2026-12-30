@@ -418,5 +418,10 @@
     "description": "Moesekai 公开歌词目录地址",
     "type": "string",
     "default": "https://translation.exmeaning.com/files/translation/lyrics"
+  },
+  "native_buttons_enabled": {
+    "description": "QQ 官方机器人启用原生指令按钮（inline keyboard，失败自动回退 markdown/纯文本）",
+    "type": "bool",
+    "default": true
   }
 }
