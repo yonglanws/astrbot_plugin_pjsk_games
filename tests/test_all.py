@@ -1490,3 +1490,106 @@ async def test_pjsk_official_card_filter_and_bonus_watchdog_settlement(tmp_path:
     finally:
         await p.terminate()
 
+
+@pytest.mark.asyncio
+async def test_pjsk_quit_round_immediately_finalizes(tmp_path: Path, monkeypatch):
+    import time
+    from astrbot_plugin_pjsk_games import main as pjsk_main
+
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    p = pjsk_main.PjskGamesPlugin(
+        context=None,
+        config={
+            "default_server": "sc",
+            "native_buttons_enabled": False,
+            "t2i_render_enabled": False,
+        },
+    )
+    p.db.init_db()
+
+    async def _no_card(*_a, **_kw):
+        return None, None
+
+    monkeypatch.setattr(p.assets, "fetch_card", _no_card)
+
+    class _At:
+        def __init__(self, qq: str):
+            self.qq = qq
+
+    class _Ev:
+        def __init__(self, msg: str, uid: str, name: str):
+            self.message_str = msg
+            self._uid = uid
+            self._name = name
+            self.unified_msg_origin = "qq_offficial:GroupMessage:QUITGRP"
+            self.is_at_or_wake_command = True
+            self._extras = {"_passive_sends_used": 0}
+            self.sent: list[str] = []
+            self.message_obj = types.SimpleNamespace(
+                self_id="BOT1",
+                message_id=f"m_{uid}_{msg}",
+                message=[_At("BOT1")],
+            )
+
+        def get_sender_id(self): return self._uid
+        def get_sender_name(self): return self._name
+        def get_self_id(self): return "BOT1"
+        def get_platform_name(self): return "qq_official"
+        def get_group_id(self): return "QUITGRP"
+        def get_extra(self, key, default=None): return self._extras.get(key, default)
+        def set_extra(self, key, val): self._extras[key] = val
+        def plain_result(self, text): return text
+        def make_result(self): return types.SimpleNamespace(chain=[], use_markdown=lambda _b: None)
+        async def send(self, res): self.sent.append(str(getattr(res, "chain", res)))
+
+    sid = "qq_offficial:GroupMessage:QUITGRP"
+    p._register_round(
+        sid,
+        {
+            "game": "card",
+            "session_id": sid,
+            "umo": sid,
+            "group_id": "QUITGRP",
+            "server": "sc",
+            "is_official": True,
+            "auto_mode": False,
+            "is_test": False,
+            "reserved": False,
+            "per_game": True,
+            "starter_uid": "starter1",
+            "starter_plat": "qq_official",
+            "score_val": 2,
+            "target_cid": 6,
+            "char_name": "桐谷遥",
+            "chosen_card": {"id": 191, "rarity": "rarity_4", "prefix": "献给努力的你", "assetbundleName": "res006_no008"},
+            "trained": False,
+            "per_user_max": 3,
+            "max_total": 10,
+            "bonus_sec": 5,
+            "end_after_bonus": True,
+            "deadline_ts": time.time() + 30.0,
+            "first_win_ts": None,
+            "bonus_deadline_ts": 0.0,
+            "winners": [],
+            "winner_keys": [],
+            "user_guess_counts": {},
+            "user_tried_chars": {},
+            "user_wrong_burned": [],
+            "user_names": {},
+            "total_attempts": 0,
+        },
+    )
+    try:
+        other_ev = _Ev("/退出本局", "other_u", "路人")
+        assert await p._handle_round_input(other_ev) is True
+        assert sid in p._active_rounds
+
+        starter_ev = _Ev("/退出本局", "starter1", "发起者")
+        assert await p._handle_round_input(starter_ev) is True
+        assert sid not in p._active_rounds
+        assert sid not in p._round_events
+        assert any("本局已结束" in s and "桐谷遥" in s for s in starter_ev.sent), starter_ev.sent
+    finally:
+        await p.terminate()
+
+

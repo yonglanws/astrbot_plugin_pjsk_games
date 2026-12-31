@@ -2191,14 +2191,17 @@ class PjskGamesPlugin(Star):
                             finalize_reason = "quit"
                     elif want_wrong_fb and r.get("first_win_ts") is None:
                         await send_result_safe(ev, ev.plain_result("只有发起者可以结束本局"))
-                    return True
+                    if finalize_reason is None:
+                        return True
 
-                if official and get_group_id(ev) and not is_at_bot_event(ev):
+                if finalize_reason is None and official and get_group_id(ev) and not is_at_bot_event(ev):
                     return False
 
                 key = encode_user_key(uid, plat)
 
-                if game in ("song", "lyrics"):
+                if finalize_reason is not None:
+                    pass
+                elif game in ("song", "lyrics"):
                     options = list(r.get("options") or ())
                     max_opt = len(options)
                     chosen_idx: Optional[int] = None
