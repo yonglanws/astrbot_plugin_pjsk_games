@@ -189,10 +189,11 @@ class AudioService:
             end_ms = min(len(seg), start_ms + int(src_duration * 1000))
             clip = seg[start_ms:end_ms]
             if abs(speed - 1.0) > 1e-3:
+                orig_rate = clip.frame_rate
                 clip = clip._spawn(
                     clip.raw_data,
-                    overrides={"frame_rate": max(8000, int(clip.frame_rate * speed))},
-                )
+                    overrides={"frame_rate": max(8000, int(orig_rate * speed))},
+                ).set_frame_rate(orig_rate)
             if reverse:
                 clip = clip.reverse()
             clip.export(str(out_path), format="mp3", bitrate="128k")
@@ -234,18 +235,18 @@ class AudioService:
     ) -> Optional[Path]:
         await asyncio.to_thread(self.output_dir.mkdir, parents=True, exist_ok=True)
         url, vocal_ab = self.vocal_audio_url(server, song)
-        candidates = [url]
+        candidates: list[tuple[str, str, str]] = [(server, vocal_ab, url)]
         if server == SERVER_SC:
-            fb_url, _ = self.vocal_audio_url(SERVER_JP, song)
+            fb_url, fb_ab = self.vocal_audio_url(SERVER_JP, song)
             if fb_url != url:
-                candidates.append(fb_url)
+                candidates.append((SERVER_JP, fb_ab, fb_url))
 
         loop = asyncio.get_running_loop()
         executor = self._get_executor()
         out_path = self.output_dir / f"clip_{uuid.uuid4().hex}.mp3"
 
-        for cand_url in candidates:
-            cache_key = f"{server}:{vocal_ab}"
+        for cand_srv, cand_ab, cand_url in candidates:
+            cache_key = f"{cand_srv}:{cand_ab}"
             with self._dur_lock:
                 total_dur = self._duration_cache.get(cache_key, 0.0)
             if total_dur <= 0:

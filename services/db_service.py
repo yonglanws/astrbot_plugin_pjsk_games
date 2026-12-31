@@ -48,7 +48,7 @@ class DatabaseService:
         self._local = threading.local()
         self._conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
-        self._write_lock = threading.Lock()
+        self._write_lock = threading.RLock()
 
     def _connect(self) -> sqlite3.Connection:
         conn: Optional[sqlite3.Connection] = getattr(self._local, "conn", None)
@@ -84,16 +84,17 @@ class DatabaseService:
                 self._conns.remove(conn)
 
     def close_all(self) -> None:
-        with self._conns_lock:
-            conns = list(self._conns)
-            self._conns.clear()
-        for c in conns:
-            try:
-                c.close()
-            except sqlite3.Error:
-                pass
-        if hasattr(self._local, "conn"):
-            self._local.conn = None
+        with self._write_lock:
+            with self._conns_lock:
+                conns = list(self._conns)
+                self._conns.clear()
+            for c in conns:
+                try:
+                    c.close()
+                except sqlite3.Error:
+                    pass
+            if hasattr(self._local, "conn"):
+                self._local.conn = None
 
     def init_db(self) -> None:
         with self._write_lock:
@@ -172,7 +173,8 @@ class DatabaseService:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_plays(play_date)")
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     # ---------- 账号绑定与身份解析 ----------
@@ -376,12 +378,12 @@ class DatabaseService:
                     )
                     rows_moved += 1
 
-                # 3. 合并 user_profiles（不覆盖 QQ 已有自定义名）
-                off_prof = conn.execute(
+                # 3. 合并 user_profiles（不覆盖 QQ 已有自定义名；合并所有大小写变体行）
+                off_profs = conn.execute(
                     "SELECT * FROM user_profiles WHERE platform_name = ? AND UPPER(user_id) = UPPER(?)",
                     (plat, off_id),
-                ).fetchone()
-                if off_prof is not None:
+                ).fetchall()
+                for off_prof in off_profs:
                     conn.execute(
                         """
                         INSERT INTO user_profiles (user_id, platform_name, user_name, custom_name)
@@ -409,7 +411,8 @@ class DatabaseService:
                 conn.execute("COMMIT")
                 return True, "绑定成功，历史分数已合并", rows_moved
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     def unbind_official_account(self, official_platform: str, official_user_id: str) -> tuple[bool, str, int]:
@@ -426,7 +429,8 @@ class DatabaseService:
                 conn.execute("COMMIT")
                 return True, "已解除绑定" if cur.rowcount else "当前未绑定", int(cur.rowcount or 0)
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     def export_bindings(self) -> list[dict[str, str]]:
@@ -460,6 +464,8 @@ class DatabaseService:
             return True, 0
         plat = normalize_platform_name(platform_name)
         uid = str(user_id or "").strip()
+        if plat == OFFICIAL_PLATFORM_NAME:
+            uid = uid.upper()
         today = _today()
         scope_game = game if per_game else "__shared__"
 
@@ -469,18 +475,19 @@ class DatabaseService:
             try:
                 if per_game:
                     row = conn.execute(
-                        "SELECT plays FROM daily_plays WHERE user_id = ? AND platform_name = ? AND game = ? AND play_date = ?",
+                        "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? AND game = ? AND play_date = ?",
                         (uid, plat, game, today),
                     ).fetchone()
-                    cur = int(row["plays"]) if row else 0
+                    cur = int(row["total"]) if row else 0
                 else:
                     row = conn.execute(
-                        "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE user_id = ? AND platform_name = ? AND play_date = ?",
+                        "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? AND play_date = ?",
                         (uid, plat, today),
                     ).fetchone()
                     cur = int(row["total"]) if row else 0
                 if cur >= daily_limit:
-                    conn.execute("ROLLBACK")
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
                     return False, cur
                 conn.execute(
                     """
@@ -494,7 +501,8 @@ class DatabaseService:
                 conn.execute("COMMIT")
                 return True, cur + 1
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     def release_daily_play(
@@ -507,6 +515,8 @@ class DatabaseService:
     ) -> None:
         plat = normalize_platform_name(platform_name)
         uid = str(user_id or "").strip()
+        if plat == OFFICIAL_PLATFORM_NAME:
+            uid = uid.upper()
         today = _today()
         scope_game = game if per_game else "__shared__"
         with self._write_lock:
@@ -514,27 +524,29 @@ class DatabaseService:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 conn.execute(
-                    "UPDATE daily_plays SET plays = MAX(0, plays - 1) WHERE user_id = ? AND platform_name = ? AND game = ? AND play_date = ?",
+                    "UPDATE daily_plays SET plays = MAX(0, plays - 1) WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? AND game = ? AND play_date = ?",
                     (uid, plat, scope_game, today),
                 )
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     def get_today_plays(self, user_id: str, platform_name: str, game: str, *, per_game: bool = True) -> int:
         conn = self._connect()
         plat = normalize_platform_name(platform_name)
+        uid = str(user_id or "").strip()
         today = _today()
         if per_game:
             row = conn.execute(
-                "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE user_id = ? AND platform_name = ? AND game = ? AND play_date = ?",
-                (str(user_id), plat, game, today),
+                "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? AND game = ? AND play_date = ?",
+                (uid, plat, game, today),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE user_id = ? AND platform_name = ? AND play_date = ?",
-                (str(user_id), plat, today),
+                "SELECT COALESCE(SUM(plays), 0) AS total FROM daily_plays WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? AND play_date = ?",
+                (uid, plat, today),
             ).fetchone()
         return int(row["total"]) if row else 0
 
@@ -574,7 +586,8 @@ class DatabaseService:
                 conn.execute("COMMIT")
                 return deleted
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     # ---------- 批量结算与个人档案 ----------
@@ -599,14 +612,16 @@ class DatabaseService:
                 )
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     def get_profile(self, user_id: str, platform_name: str) -> tuple[str, str]:
         conn = self._connect()
+        plat = normalize_platform_name(platform_name)
         row = conn.execute(
-            "SELECT user_name, custom_name FROM user_profiles WHERE user_id = ? AND platform_name = ?",
-            (str(user_id), normalize_platform_name(platform_name)),
+            "SELECT user_name, custom_name FROM user_profiles WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? ORDER BY (custom_name IS NOT NULL AND custom_name != '') DESC LIMIT 1",
+            (str(user_id), plat),
         ).fetchone()
         if not row:
             return "", ""
@@ -635,6 +650,8 @@ class DatabaseService:
                     uname = str(rec.get("user_name") or "").strip()
                     if not uid:
                         continue
+                    if plat == OFFICIAL_PLATFORM_NAME:
+                        uid = uid.upper()
                     score_delta = int(rec.get("score_delta") or 0)
                     att_delta = int(rec.get("attempts_delta") or 0)
                     cor_delta = int(rec.get("correct_delta") or 0)
@@ -726,7 +743,8 @@ class DatabaseService:
                     )
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     # ---------- 统计查询与排行榜 ----------
@@ -736,7 +754,7 @@ class DatabaseService:
         plat = normalize_platform_name(platform_name)
         uid = str(user_id or "").strip()
         row = conn.execute(
-            "SELECT * FROM user_stats WHERE user_id = ? AND platform_name = ? AND game = ?",
+            "SELECT * FROM user_stats WHERE UPPER(user_id) = UPPER(?) AND platform_name = ? AND game = ? ORDER BY score DESC, attempts DESC LIMIT 1",
             (uid, plat, game),
         ).fetchone()
         if not row:
@@ -745,11 +763,12 @@ class DatabaseService:
                 "correct_streak": 0, "max_correct_streak": 0,
                 "sum_guesses": 0, "best_guesses": 0, "rank": 0,
             }
-        # 计算全局排名（排除已绑定官机残留行，大小写无关）
+        # 计算全局排名（排除已绑定官机残留行，大小写无关，与 get_ranking 三段排序完全一致）
         my_score = int(row["score"] or 0)
         my_corr = int(row["correct_attempts"] or 0)
+        my_att = int(row["attempts"] or 0)
         rank = 0
-        if my_score > 0 or int(row["attempts"] or 0) > 0:
+        if my_score > 0 or my_att > 0:
             better = conn.execute(
                 """
                 SELECT COUNT(*) AS cnt FROM user_stats s
@@ -759,9 +778,13 @@ class DatabaseService:
                 WHERE s.game = ?
                   AND b.official_user_id IS NULL
                   AND (s.score > 0 OR s.attempts > 0)
-                  AND (s.score > ? OR (s.score = ? AND s.correct_attempts > ?))
+                  AND (
+                      s.score > ?
+                      OR (s.score = ? AND s.correct_attempts > ?)
+                      OR (s.score = ? AND s.correct_attempts = ? AND s.attempts < ?)
+                  )
                 """,
-                (game, my_score, my_score, my_corr),
+                (game, my_score, my_score, my_corr, my_score, my_corr, my_att),
             ).fetchone()["cnt"]
             rank = int(better) + 1
         return {
@@ -795,7 +818,7 @@ class DatabaseService:
                 COALESCE(NULLIF(p.custom_name, ''), NULLIF(p.user_name, ''), NULLIF(s.user_name, ''), '未知用户') AS display_name
             FROM user_stats s
             LEFT JOIN user_profiles p
-              ON p.user_id = s.user_id AND p.platform_name = s.platform_name
+              ON UPPER(p.user_id) = UPPER(s.user_id) AND p.platform_name = s.platform_name
             LEFT JOIN account_bindings b
               ON UPPER(b.official_user_id) = UPPER(s.user_id)
              AND b.official_platform = s.platform_name
@@ -859,5 +882,6 @@ class DatabaseService:
                 conn.execute("COMMIT")
                 return int(cur.rowcount or 0)
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise

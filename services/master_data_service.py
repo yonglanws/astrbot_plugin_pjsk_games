@@ -808,6 +808,7 @@ class MasterDataService:
             extras_changed = await self._refresh_extras(force=force, interval_sec=interval_sec, now=now)
             if extras_changed:
                 updated_any = True
+            servers_updated: set[str] = set()
 
             for srv in (SERVER_JP, SERVER_SC):
                 if self._stopping:
@@ -821,18 +822,20 @@ class MasterDataService:
                     srv_changed = await self._update_server(srv, force=force or extras_changed)
                     if srv_changed:
                         updated_any = True
+                        servers_updated.add(srv)
                 except Exception as exc:
                     errors.append(f"{srv}: {exc}")
                     logger.warning(f"[pjsk_games] 更新 {srv} 题库失败: {exc}")
 
-            if extras_changed and not updated_any:
+            if extras_changed:
                 for srv in (SERVER_JP, SERVER_SC):
+                    if srv in servers_updated:
+                        continue
                     rs, rc = await asyncio.to_thread(self._rebuild_from_local_sync, srv)
                     if rs:
                         self._songs[srv] = rs
                     if rc:
                         self._cards[srv] = rc
-                updated_any = True
 
             if updated_any:
                 self._loaded_from_bundle = False
@@ -1000,15 +1003,24 @@ class MasterDataService:
         # 2. 拉取全部必要原始文件（内存先校验，不提前覆盖旧 raw！）
         raw_blobs: dict[str, bytes] = {}
         parsed_objs: dict[str, Any] = {}
+        degraded = False
         used_via = ver_via
         for rel in (*_REQUIRED_MUSIC_FILES[server], _CARD_FILE):
             raw_b, obj, via = await self.http.fetch_github_json(repo, rel, timeout=60)
             fname = rel.rsplit("/", 1)[-1]
             if raw_b is None or obj is None:
-                # 非核心文件缺失可容忍，musics.json/cards.json 缺失则中止
                 if fname in ("musics.json", "cards.json"):
                     raise RuntimeError(f"无法获取 {repo}/{rel}")
-                continue
+                local_fb = sdir / fname
+                if local_fb.is_file():
+                    try:
+                        parsed_objs[fname] = json.loads(local_fb.read_text(encoding="utf-8-sig"))
+                        degraded = True
+                        logger.warning(f"[pjsk_games] {repo}/{rel} 拉取失败，暂用本地缓存 {fname}")
+                        continue
+                    except Exception:
+                        pass
+                raise RuntimeError(f"无法获取 {repo}/{rel} 且无可用本地缓存")
             raw_blobs[fname] = raw_b
             parsed_objs[fname] = obj
             used_via = via or used_via
@@ -1034,7 +1046,7 @@ class MasterDataService:
             sdir.mkdir(parents=True, exist_ok=True)
             for fname, blob in raw_blobs.items():
                 atomic_write_bytes(sdir / fname, blob)
-            if ver_raw is not None:
+            if ver_raw is not None and not degraded:
                 atomic_write_bytes(sdir / "current_version.json", ver_raw)
             atomic_write_text(sdir / "derived_songs.json", json.dumps(derived_songs, ensure_ascii=False))
             atomic_write_text(sdir / "derived_cards.json", json.dumps(derived_cards, ensure_ascii=False))

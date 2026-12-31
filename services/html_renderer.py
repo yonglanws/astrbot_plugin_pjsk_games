@@ -71,14 +71,14 @@ def _get_render_lock() -> asyncio.Lock:
 
 
 def _is_blank_image(path: Path) -> bool:
-    """检测远端 t2i 在并发下偶发返回的纯白/纯色空图。"""
+    """检测远端 t2i 在并发下偶发返回的纯白/纯色空图或损坏空文件。"""
     try:
         with Image.open(path) as im:
-            rgb = im.convert("RGB")
-            extrema = rgb.getextrema()
-            return all((hi - lo) <= 3 for lo, hi in extrema)
+            with im.convert("RGB") as rgb:
+                extrema = rgb.getextrema()
+                return all((hi - lo) <= 3 for lo, hi in extrema)
     except Exception:
-        return False
+        return True
 
 
 def escape_remote_jinja(html: str) -> str:
@@ -249,7 +249,7 @@ class HtmlRenderer:
             cor = int(r.get("correct_attempts") or 0)
             if is_wordle:
                 best = int(r.get("best_guesses") or 0)
-                last_val = f"{best}步" if best > 0 else "—"
+                last_val = f"{best}次" if best > 0 else "—"
             else:
                 last_val = f"{(cor * 100.0 / att):.1f}%" if att > 0 else "—"
             uid_masked = mask_user_id(r.get("user_id", ""))

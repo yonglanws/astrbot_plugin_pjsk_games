@@ -47,9 +47,9 @@ _MAX_ROWS = 5
 _MAX_PER_ROW = 5
 
 _QQ_MD_ESCAPE_CHARS = frozenset("\\*_~`>#|")
-_QQ_MD_REPLACEMENTS = str.maketrans({"[": "［", "]": "］"})
-_HTTP_ERR_RE = re.compile(r"(?<!\d)(?:400|403|304)(?!\d)")
-_MESSAGE_SCOPED_CODE_RE = re.compile(r"(?<!\d)(?:40054\d{3}|400340\d{2})(?!\d)")
+_QQ_MD_REPLACEMENTS = str.maketrans({"[": "［", "]": "］", "<": "＜"})
+_HTTP_ERR_RE = re.compile(r"http(?:\s+status)?\s*[:=]?\s*(?:400|403|304)\b")
+_MESSAGE_SCOPED_CODE_RE = re.compile(r"(?<!\d)(?:40054\d{3}|40034[01]\d{2})(?!\d)")
 
 _GAME_START_COMMANDS = {
     "song": "猜歌",
@@ -231,6 +231,12 @@ def _safe_exc(exc: BaseException, *secrets: str) -> str:
 
 
 def _is_permanent_rejection(exc: BaseException) -> bool:
+    code_str = str(getattr(exc, "code", "") or "")
+    text = f"{code_str} {exc}".lower()
+    if any(tok in text for tok in ("429", "rate limit", "timeout", "timed out", "500", "502", "503", "504")):
+        return False
+    if _MESSAGE_SCOPED_CODE_RE.search(text):
+        return False
     status = (
         getattr(exc, "status", None)
         or getattr(exc, "http_status", None)
@@ -238,11 +244,6 @@ def _is_permanent_rejection(exc: BaseException) -> bool:
     )
     if isinstance(status, int) and status > 0:
         return 400 <= status < 500 and status != 429
-    text = str(exc).lower()
-    if any(tok in text for tok in ("429", "rate limit", "timeout", "timed out", "500", "502", "503", "504")):
-        return False
-    if _MESSAGE_SCOPED_CODE_RE.search(text):
-        return False
     if _HTTP_ERR_RE.search(text):
         return True
     return any(
@@ -412,7 +413,7 @@ class NativeKeyboardSender:
                     self._mark_blocked(bot_key, "markdown")
                 elif "not supported" in str(exc).lower() or type(exc).__name__ == "QQOfficeNotSupported":
                     pass
-                elif not isinstance(exc, asyncio.TimeoutError):
+                else:
                     return False
 
         try:
@@ -564,10 +565,11 @@ def round_settlement_buttons(config: Any, game: str, current_server: str) -> But
     quick = get_quick_entries(config)
     if quick:
         row2 = tuple(
-            NativeButton(entry, f"/{entry}", enter=True, style=0, button_id=f"pjsk_q_{i}")
+            NativeButton(entry.lstrip("/"), f"/{entry.lstrip('/')}", enter=True, style=0, button_id=f"pjsk_q_{i}")
             for i, entry in enumerate(quick[:5], 1)
+            if entry.lstrip("/")
         )
-        return (row1, row2)
+        return (row1, row2) if row2 else (row1,)
     return (row1,)
 
 
@@ -591,10 +593,11 @@ def score_buttons(config: Any, game: str | None = None) -> ButtonRows:
     quick = get_quick_entries(config)
     if game and quick:
         row2 = tuple(
-            NativeButton(entry, f"/{entry}", enter=True, style=0, button_id=f"pjsk_sq_{i}")
+            NativeButton(entry.lstrip("/"), f"/{entry.lstrip('/')}", enter=True, style=0, button_id=f"pjsk_sq_{i}")
             for i, entry in enumerate(quick[:5], 1)
+            if entry.lstrip("/")
         )
-        return (row1, row2)
+        return (row1, row2) if row2 else (row1,)
     return (row1,)
 
 

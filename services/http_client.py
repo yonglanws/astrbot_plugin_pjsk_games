@@ -141,7 +141,9 @@ class HttpClient:
 
         async with sem:
             session = await self.get_session()
-            for attempt in range(1, attempts + 1):
+            attempt = 0
+            while attempt < attempts:
+                attempt += 1
                 try:
                     async with session.get(
                         url,
@@ -158,6 +160,7 @@ class HttpClient:
                             return None
                         if resp.status == 403 and not cf_403_retried and self._is_cf_403(resp.headers):
                             cf_403_retried = True
+                            attempt -= 1
                             await asyncio.sleep(0.8 + random.uniform(0.0, 0.5))
                             continue
                         if resp.status in _RETRYABLE_STATUS:

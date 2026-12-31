@@ -1593,3 +1593,134 @@ async def test_pjsk_quit_round_immediately_finalizes(tmp_path: Path, monkeypatch
         await p.terminate()
 
 
+@pytest.mark.asyncio
+async def test_pjsk_review_fixes_regressions(tmp_path: Path, monkeypatch):
+    import time
+    from astrbot_plugin_pjsk_games import main as pjsk_main
+    from astrbot_plugin_pjsk_games.services import qq_buttons as qqb
+    from astrbot_plugin_pjsk_games.services.common import AUTO_STOP_ALIASES, send_markdown_with_fallback
+    from astrbot_plugin_pjsk_games.services.html_renderer import _is_blank_image
+    from astrbot_plugin_pjsk_games.services.runtime_state import RuntimeStateStore
+    from astrbot_plugin_pjsk_games.services.wordle_service import similarity_ratio, _bigrams
+
+    # 1. Corrupt / 0-byte file treated as invalid/blank
+    bad_img = tmp_path / "corrupt.jpg"
+    bad_img.write_bytes(b"not-an-image")
+    assert _is_blank_image(bad_img) is True
+
+    # 2. qq_buttons: message-scoped 400 code does NOT trigger permanent 600s outage; stray 403 does NOT trigger
+    class _CodeExc(Exception):
+        def __init__(self, msg, *, status=None, code=None):
+            super().__init__(msg)
+            self.status = status
+            self.code = code
+
+    assert qqb._is_permanent_rejection(_CodeExc("expired msg_id", status=400, code=40034128)) is False
+    assert qqb._is_permanent_rejection(_CodeExc("msg_seq=403 failed")) is False
+    assert qqb._is_permanent_rejection(_CodeExc("no permission", status=403)) is True
+
+    # 3. qq_buttons: timeout in md+kb does NOT fall through to duplicate text+kb
+    calls = []
+    class _FakeQQ:
+        async def send_rich(self, **kw):
+            calls.append(kw)
+            raise asyncio.TimeoutError("client timeout")
+    fake_sdk = types.SimpleNamespace(
+        for_event=lambda _ev, **_kw: _FakeQQ(),
+        md=lambda s: s,
+    )
+    sender = qqb.NativeKeyboardSender()
+    ev_qq = types.SimpleNamespace(
+        get_platform_name=lambda: "qq_official",
+        get_platform_id=lambda: "qq1",
+        get_self_id=lambda: "bot1",
+        get_group_id=lambda: "g1",
+        message_obj=types.SimpleNamespace(message_id="m1", raw_message=None),
+    )
+    res_kb = await sender._send_via_qqoffice(
+        fake_sdk,
+        ev_qq,
+        "txt",
+        "md",
+        {"content": {"rows": []}},
+        ("qq1", "bot1"),
+        md_blocked=False,
+        target="g1",
+        msg_id="m1",
+    )
+    assert res_kb is False and len(calls) == 1
+
+    # 4. similarity_ratio pruning does not drop valid high-dice match
+    q, c = "xaaab", "xaaaaaaaaab"
+    assert similarity_ratio(q, c, _bigrams(q), _bigrams(c), min_score=0.61) > 0.7
+
+    # 5. RuntimeStateStore rejects boolean True version
+    rs = RuntimeStateStore(tmp_path / "rt.json")
+    (tmp_path / "rt.json").write_text('{"version": true, "saved_at": 1}', encoding="utf-8")
+    assert rs.load() == {}
+
+    # 6. AUTO_STOP_ALIASES includes 退出自动猜歌; plain_fallback unquotes show labels
+    assert "退出自动猜歌" in AUTO_STOP_ALIASES
+    sent_fb: list[str] = []
+    class _FbEv:
+        def plain_result(self, t): return t
+        async def send(self, t): sent_fb.append(str(t))
+    await send_markdown_with_fallback(_FbEv(), '<qqbot-cmd-input text="x" show="%E5%88%87%E6%8D%A2" />', force_plain=True)
+    assert sent_fb == ["[切换]"]
+
+    # 7. DB: case-insensitive official user_id + rank tie-breaker (attempts ASC)
+    monkeypatch.setattr(pjsk_main, "_resolve_data_dir", lambda: tmp_path)
+    p = pjsk_main.PjskGamesPlugin(context=None, config={"default_server": "jp", "bonus_time_after_first_answer": 5, "end_game_after_bonus_time": False, "t2i_render_enabled": False})
+    p.db.init_db()
+    try:
+        ok1, c1 = p.db.reserve_daily_play("abcd" * 8, "qq_official", "card", 1, per_game=True)
+        ok2, c2 = p.db.reserve_daily_play(("abcd" * 8).upper(), "qq_official", "card", 1, per_game=True)
+        assert (ok1, c1) == (True, 1) and (ok2, c2) == (False, 1)
+
+        p.db.record_round_results("song", [
+            {"user_id": "p_fast", "platform_name": "aiocqhttp", "user_name": "快", "score_delta": 10, "attempts_delta": 5, "correct_delta": 5},
+            {"user_id": "p_slow", "platform_name": "aiocqhttp", "user_name": "慢", "score_delta": 10, "attempts_delta": 20, "correct_delta": 5},
+        ])
+        assert p.db.get_user_stats("p_fast", "aiocqhttp", "song")["rank"] == 1
+        assert p.db.get_user_stats("p_slow", "aiocqhttp", "song")["rank"] == 2
+
+        # 8. Duplicate-start rejection does NOT clear another player's _active_sessions lock
+        sid = "aiocqhttp:GroupMessage:DUP"
+        p._active_sessions.add(sid)
+        out_dup = await p._play_song_round(_FbEv(), sid, "u2", "aiocqhttp")
+        assert out_dup["ok"] is False
+        assert sid in p._active_sessions
+
+        # 9. Wordle bonus-window winner gets added to participants and scored in DB
+        target = {"id": 1, "title": "Tell Your World", "cn": "传达你的世界", "publishedAt": "2020-09-30", "newlyWritten": False, "category": "VS", "composer": "kz", "bpm": 150, "master": 26, "append": False, "assetbundleName": "tyw", "aliases": []}
+        p._matchers["jp"] = SongMatcher([target])
+        wsid = "aiocqhttp:GroupMessage:WBON"
+        p._register_round(wsid, {
+            "game": "wordle", "session_id": wsid, "umo": wsid, "group_id": "WBON", "server": "jp", "other_srv": "sc",
+            "is_official": False, "auto_mode": False, "is_test": False, "reserved": False, "per_game": True,
+            "starter_uid": "u1", "starter_plat": "aiocqhttp", "score_val": 0, "target": target, "max_g": 12,
+            "close_days": 180, "close_bpm": 10, "close_master": 1, "always_match": True, "idle_timeout": 300,
+            "bonus_sec": 10, "deadline_ts": time.time() + 300, "first_win_ts": time.time(), "bonus_deadline_ts": time.time() + 10,
+            "rows": [], "guessed_ids": [1], "guess_count": 1, "won": True, "finished": True, "end_reason": "win",
+            "winners": [{"user_id": "u1", "platform_name": "aiocqhttp", "name": "甲"}], "winner_keys": ["u1\taiocqhttp"],
+            "participants": {"u1\taiocqhttp": {"user_id": "u1", "platform_name": "aiocqhttp", "name": "甲"}},
+        })
+        class _WEv:
+            message_str = "传达你的世界"
+            unified_msg_origin = wsid
+            def get_sender_id(self): return "u2"
+            def get_sender_name(self): return "乙"
+            def get_platform_name(self): return "aiocqhttp"
+            def get_group_id(self): return "WBON"
+            def plain_result(self, t): return t
+            async def send(self, _r): pass
+        assert await p._handle_round_input(_WEv()) is True
+        assert "u2\taiocqhttp" in p._active_rounds[wsid]["participants"]
+        await p._finalize_round(wsid, event=_WEv(), reason="bonus")
+        st_b = p.db.get_user_stats("u2", "aiocqhttp", "wordle")
+        assert st_b["correct_attempts"] == 1 and st_b["score"] > 0
+    finally:
+        await p.terminate()
+
+
+

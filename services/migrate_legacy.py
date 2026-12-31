@@ -388,7 +388,8 @@ def migrate_all_legacy(
                 raise RuntimeError(f"目标库完整性校验失败: {ic}")
             dst.execute("COMMIT")
         except Exception:
-            dst.execute("ROLLBACK")
+            if dst.in_transaction:
+                dst.execute("ROLLBACK")
             raise
         finally:
             db.close_all()

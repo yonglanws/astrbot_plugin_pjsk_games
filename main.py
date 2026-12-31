@@ -216,7 +216,11 @@ class PjskGameInputFilter(_CustomFilterBase):
             if raw.startswith(("/", "／")) and not strip_command_prefix(raw).startswith(("答 ", "答　", "答:", "答：")):
                 return False
             if game == "card":
-                return normalize_text(ans) in plugin._char_answer_to_id
+                cid = plugin._char_answer_to_id.get(normalize_text(ans))
+                if cid is None:
+                    return False
+                target_cid = int(r.get("target_cid", 0) or 0)
+                return cid == target_cid or len(normalize_text(ans)) >= 2
             if game == "jacket":
                 srv = str(r.get("server") or SERVER_JP)
                 exact_ids = plugin._matchers.get(srv, SongMatcher([])).exact_ids
@@ -233,15 +237,17 @@ class PjskGameInputFilter(_CustomFilterBase):
                 srv = str(r.get("server") or SERVER_JP)
                 other_srv = SERVER_SC if srv == SERVER_JP else SERVER_JP
                 matcher = plugin._matchers.get(srv)
-                if matcher and matcher.songs:
-                    if matcher.find_exact(ans) is not None:
-                        return True
-                    hit, _ = matcher.find(ans, always_match=False)
-                    if hit is not None:
-                        return True
+                if matcher and matcher.songs and matcher.find_exact(ans) is not None:
+                    return True
                 other_matcher = plugin._matchers.get(other_srv)
                 if other_matcher and other_matcher.songs and other_matcher.find_exact(ans) is not None:
                     return True
+                # 当开启 wordle_fuzzy_always_match 时，模糊匹配放在异步 _handle_round_input（to_thread）中判定，
+                # 避免在主事件循环同步扫全曲库，同时不漏掉得分在 [0.35, 0.60) 的猜测。
+                if matcher and matcher.songs and bool(r.get("always_match", True)):
+                    norm = normalize_text(ans)
+                    if len(norm) >= 2:
+                        return True
                 return False
             return False
         except Exception as exc:
@@ -656,6 +662,7 @@ class PjskGamesPlugin(Star):
         auto_mode: bool = False,
         media_comp: Any = None,
         options_count: int = 0,
+        require_media: bool = False,
     ) -> bool:
         """发送开局提示（QQ 官机优先发送原生指令按钮 keyboard，自动回退 markdown/纯文本）。"""
         official = is_official_event(event)
@@ -686,6 +693,8 @@ class PjskGamesPlugin(Star):
                 ok = await send_result_safe(event, event.chain_result([Comp.Plain(text + "\n"), media_comp]))
                 if ok:
                     return True
+                if require_media:
+                    return False
             if use_native:
                 kb_ok = await self.qq_buttons.send_text(
                     self.context,
@@ -823,45 +832,52 @@ class PjskGamesPlugin(Star):
         self._auto_sessions[sid] = game
         self._auto_stop_events[sid] = stop_ev
         consecutive_empty = 0
+        cur_event = event
         try:
             while not self._stopping and not stop_ev.is_set():
                 done_ev = asyncio.Event()
                 result_box: dict[str, Any] = {}
                 self._round_done_events[sid] = (done_ev, result_box)
                 if game == "song":
-                    outcome = await self._play_song_round(event, sid, uid, plat, mode_arg=mode_arg, auto_mode=True)
+                    outcome = await self._play_song_round(cur_event, sid, uid, plat, mode_arg=mode_arg, auto_mode=True)
                 elif game == "card":
-                    outcome = await self._play_card_round(event, sid, uid, plat, auto_mode=True)
+                    outcome = await self._play_card_round(cur_event, sid, uid, plat, auto_mode=True)
                 elif game == "jacket":
-                    outcome = await self._play_jacket_round(event, sid, uid, plat, auto_mode=True)
+                    outcome = await self._play_jacket_round(cur_event, sid, uid, plat, auto_mode=True)
                 elif game == "lyrics":
-                    outcome = await self._play_lyrics_round(event, sid, uid, plat, auto_mode=True)
+                    outcome = await self._play_lyrics_round(cur_event, sid, uid, plat, auto_mode=True)
                 elif game == "wordle":
-                    outcome = await self._play_wordle_round(event, sid, uid, plat, auto_mode=True)
+                    outcome = await self._play_wordle_round(cur_event, sid, uid, plat, auto_mode=True)
                 else:
                     self._round_done_events.pop(sid, None)
                     break
 
                 if outcome.get("async_round"):
+                    if self._stopping:
+                        self._round_done_events.pop(sid, None)
+                        break
                     await done_ev.wait()
                     self._round_done_events.pop(sid, None)
                     if self._stopping:
                         break
                     outcome = result_box or {"ok": True, "no_answer": False}
+                    next_ev = outcome.get("last_event")
+                    if next_ev is not None:
+                        cur_event = next_ev
                 else:
                     self._round_done_events.pop(sid, None)
 
                 if not outcome.get("ok"):
                     reason = outcome.get("reason", "")
                     if reason:
-                        await send_result_safe(event, event.plain_result(f"自动{GAME_LABELS[game]}已停止：{reason}"))
+                        await send_result_safe(cur_event, cur_event.plain_result(f"自动{GAME_LABELS[game]}已停止：{reason}"))
                     break
                 if outcome.get("no_answer"):
                     consecutive_empty += 1
                 else:
                     consecutive_empty = 0
                 if consecutive_empty >= 3:
-                    await send_result_safe(event, event.plain_result(f"连续 3 局没人作答，已退出自动{GAME_LABELS[game]}"))
+                    await send_result_safe(cur_event, cur_event.plain_result(f"连续 3 局没人作答，已退出自动{GAME_LABELS[game]}"))
                     break
                 if stop_ev.is_set():
                     break
@@ -874,6 +890,7 @@ class PjskGamesPlugin(Star):
                     except asyncio.TimeoutError:
                         pass
         finally:
+            self._round_done_events.pop(sid, None)
             self._auto_sessions.pop(sid, None)
             self._auto_stop_events.pop(sid, None)
 
@@ -896,6 +913,7 @@ class PjskGamesPlugin(Star):
         clip_path: Optional[Path] = None
         options_path: Optional[Path] = None
         answer_path: Optional[Path] = None
+        acquired_session = False
         round_ok = False
         try:
             async with lock:
@@ -913,6 +931,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "今日次数已达上限"}
                 reserved = True
                 self._active_sessions.add(sid)
+                acquired_session = True
 
             pool, srv, fell_back = self._get_pool_songs(sid)
             if len(pool) < 12:
@@ -976,6 +995,8 @@ class PjskGamesPlugin(Star):
             if not options_path:
                 opt_lines = [f"{i}. {o.get('cn') or o.get('title')}" for i, o in enumerate(options, 1)]
                 intro += "\n\n" + "\n".join(opt_lines)
+            if is_official_event(event) and not can_send_passive(event, reserve=1):
+                return {"ok": False, "reason": "官机被动回复额度不足，请重新发指令开局"}
             audio_sent = await send_result_safe(event, event.chain_result([Comp.Record(file=str(clip_path))]))
             if not audio_sent:
                 return {"ok": False, "reason": "音频消息发送失败"}
@@ -987,6 +1008,8 @@ class PjskGamesPlugin(Star):
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
+            if self._stopping:
+                return {"ok": False, "reason": ""}
 
             if cfg_bool(self.config, "debug_mode", False):
                 t_name = str(target.get("cn") or target.get("title"))
@@ -1040,10 +1063,10 @@ class PjskGamesPlugin(Star):
             return {"ok": True, "async_round": True}
         finally:
             self._cleanup_files(clip_path, options_path, answer_path)
-            if sid not in self._active_rounds:
-                if reserved and not round_ok:
+            if acquired_session and sid not in self._active_rounds:
+                if reserved and not round_ok and not self._stopping:
                     await asyncio.to_thread(self.db.release_daily_play, starter_uid, starter_plat, "song", per_game=per_game)
-                if round_ok:
+                if round_ok and not self._stopping:
                     self._record_cooldown(sid)
                     self._save_runtime_state()
                 self._active_sessions.discard(sid)
@@ -1068,6 +1091,7 @@ class PjskGamesPlugin(Star):
         daily_limit = cfg_int(self.config, "daily_play_limit", -1)
         q_path: Optional[Path] = None
         ans_path: Optional[Path] = None
+        acquired_session = False
         round_ok = False
         try:
             async with lock:
@@ -1086,6 +1110,7 @@ class PjskGamesPlugin(Star):
                         return {"ok": False, "reason": "今日次数已达上限"}
                     reserved = True
                 self._active_sessions.add(sid)
+                acquired_session = True
 
             pool, srv, fell_back = self._get_pool_cards(sid)
             if not pool:
@@ -1140,9 +1165,12 @@ class PjskGamesPlugin(Star):
                 event, "card", srv, intro,
                 auto_mode=auto_mode,
                 media_comp=Comp.Image(file=str(q_path)),
+                require_media=True,
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
+            if self._stopping:
+                return {"ok": False, "reason": ""}
 
             if cfg_bool(self.config, "debug_mode", False):
                 await self._send_round_settlement(event, "card", srv, f"【调试】答案：{char_name}", auto_mode=auto_mode, answer_image_path=ans_path)
@@ -1187,10 +1215,10 @@ class PjskGamesPlugin(Star):
             return {"ok": True, "async_round": True}
         finally:
             self._cleanup_files(q_path, ans_path)
-            if sid not in self._active_rounds:
-                if reserved and not round_ok:
+            if acquired_session and sid not in self._active_rounds:
+                if reserved and not round_ok and not self._stopping:
                     await asyncio.to_thread(self.db.release_daily_play, starter_uid, starter_plat, "card", per_game=per_game)
-                if round_ok and not is_test:
+                if round_ok and not is_test and not self._stopping:
                     self._record_cooldown(sid)
                     self._save_runtime_state()
                 self._active_sessions.discard(sid)
@@ -1213,6 +1241,7 @@ class PjskGamesPlugin(Star):
         daily_limit = cfg_int(self.config, "daily_play_limit", -1)
         q_path: Optional[Path] = None
         ans_path: Optional[Path] = None
+        acquired_session = False
         round_ok = False
         try:
             async with lock:
@@ -1230,6 +1259,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "今日次数已达上限"}
                 reserved = True
                 self._active_sessions.add(sid)
+                acquired_session = True
 
             pool, srv, fell_back = self._get_pool_songs(sid)
             if not pool:
@@ -1272,9 +1302,12 @@ class PjskGamesPlugin(Star):
                 event, "jacket", srv, intro,
                 auto_mode=auto_mode,
                 media_comp=Comp.Image(file=str(q_path)),
+                require_media=True,
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
+            if self._stopping:
+                return {"ok": False, "reason": ""}
 
             match_mode = str(self.config.get("jacket_matching_mode", "permissive") or "permissive").strip().lower()
             exact_ids = self._matchers.get(srv, SongMatcher([])).exact_ids
@@ -1322,10 +1355,10 @@ class PjskGamesPlugin(Star):
             return {"ok": True, "async_round": True}
         finally:
             self._cleanup_files(q_path, ans_path)
-            if sid not in self._active_rounds:
-                if reserved and not round_ok:
+            if acquired_session and sid not in self._active_rounds:
+                if reserved and not round_ok and not self._stopping:
                     await asyncio.to_thread(self.db.release_daily_play, starter_uid, starter_plat, "jacket", per_game=per_game)
-                if round_ok:
+                if round_ok and not self._stopping:
                     self._record_cooldown(sid)
                     self._save_runtime_state()
                 self._active_sessions.discard(sid)
@@ -1349,6 +1382,8 @@ class PjskGamesPlugin(Star):
         lyrics_img: Optional[Path] = None
         options_path: Optional[Path] = None
         answer_path: Optional[Path] = None
+        created_tmp_paths: list[Path | str] = []
+        acquired_session = False
         round_ok = False
         try:
             async with lock:
@@ -1366,6 +1401,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "今日次数已达上限"}
                 reserved = True
                 self._active_sessions.add(sid)
+                acquired_session = True
 
             all_songs, srv, fell_back = self._get_pool_songs(sid)
             avail_ids = self.lyrics.available_ids
@@ -1438,6 +1474,8 @@ class PjskGamesPlugin(Star):
                     )
                     if not out:
                         out = await asyncio.to_thread(self.render.render_song_options_sync, options, jackets)
+                    if out:
+                        created_tmp_paths.append(out)
                     return out
                 finally:
                     for jk in jackets:
@@ -1461,6 +1499,8 @@ class PjskGamesPlugin(Star):
                     out = await asyncio.to_thread(
                         self.render.render_lyrics_card_sync, snippet, credit_text=credit_text
                     )
+                if out:
+                    created_tmp_paths.append(out)
                 return out
 
             options_path, lyrics_img = await asyncio.gather(
@@ -1473,7 +1513,7 @@ class PjskGamesPlugin(Star):
             timeout = cfg_int(self.config, "answer_timeout", 30, min_val=5, max_val=300)
             per_user_max = cfg_int(self.config, "max_guesses_per_user", 2, min_val=1, max_val=10)
             intro = f"歌词猜曲（{srv_desc}），{timeout} 秒，每人 {per_user_max} 次"
-            if display_mode == "text" or lyrics_img is None:
+            if display_mode == "text" or lyrics_img is None or (is_official_event(event) and not can_send_passive(event, reserve=1)):
                 intro = f"{intro}\n\n{format_snippet_text(snippet, credit_text=credit_text)}"
             else:
                 sent_lyrics = await send_result_safe(event, event.image_result(str(lyrics_img)))
@@ -1490,6 +1530,8 @@ class PjskGamesPlugin(Star):
             )
             if not sent:
                 return {"ok": False, "reason": "开局消息发送失败"}
+            if self._stopping:
+                return {"ok": False, "reason": ""}
 
             t_cn = str(target.get("cn") or "").strip()
             t_orig = str(target.get("title") or "").strip()
@@ -1543,11 +1585,11 @@ class PjskGamesPlugin(Star):
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
-            self._cleanup_files(lyrics_img, options_path, answer_path)
-            if sid not in self._active_rounds:
-                if reserved and not round_ok:
+            self._cleanup_files(lyrics_img, options_path, answer_path, *created_tmp_paths)
+            if acquired_session and sid not in self._active_rounds:
+                if reserved and not round_ok and not self._stopping:
                     await asyncio.to_thread(self.db.release_daily_play, starter_uid, starter_plat, "lyrics", per_game=per_game)
-                if round_ok:
+                if round_ok and not self._stopping:
                     self._record_cooldown(sid)
                     self._save_runtime_state()
                 self._active_sessions.discard(sid)
@@ -1569,6 +1611,7 @@ class PjskGamesPlugin(Star):
         per_game = cfg_bool(self.config, "daily_limit_per_game", True)
         daily_limit = cfg_int(self.config, "daily_play_limit", -1)
         board_paths: list[Path] = []
+        acquired_session = False
         round_ok = False
         try:
             async with lock:
@@ -1586,6 +1629,7 @@ class PjskGamesPlugin(Star):
                     return {"ok": False, "reason": "今日次数已达上限"}
                 reserved = True
                 self._active_sessions.add(sid)
+                acquired_session = True
 
             pool, srv, fell_back = self._get_pool_songs(sid)
             if not pool:
@@ -1672,6 +1716,7 @@ class PjskGamesPlugin(Star):
                 "close_bpm": close_bpm,
                 "close_master": close_master,
                 "always_match": always_match,
+                "idle_timeout": idle_timeout,
                 "bonus_sec": bonus_sec,
                 "deadline_ts": now + idle_timeout,
                 "first_win_ts": None,
@@ -1686,15 +1731,17 @@ class PjskGamesPlugin(Star):
                 "winner_keys": [],
                 "participants": {},
             }
+            if self._stopping:
+                return {"ok": False, "reason": ""}
             self._register_round(sid, state, event=event)
             round_ok = True
             return {"ok": True, "async_round": True}
         finally:
             self._cleanup_files(*board_paths)
-            if sid not in self._active_rounds:
-                if reserved and not round_ok:
+            if acquired_session and sid not in self._active_rounds:
+                if reserved and not round_ok and not self._stopping:
                     await asyncio.to_thread(self.db.release_daily_play, starter_uid, starter_plat, "wordle", per_game=per_game)
-                if round_ok:
+                if round_ok and not self._stopping:
                     self._record_cooldown(sid)
                     self._save_runtime_state()
                 self._active_sessions.discard(sid)
@@ -1878,6 +1925,10 @@ class PjskGamesPlugin(Star):
                         bd = float(r.get("bonus_deadline_ts") or 0)
                         if bd > 0 and now >= bd:
                             due.append((sid, "bonus"))
+                        elif bd <= 0:
+                            dd = float(r.get("deadline_ts") or 0)
+                            if dd > 0 and now >= dd:
+                                due.append((sid, "win"))
                     else:
                         dd = float(r.get("deadline_ts") or 0)
                         if dd > 0 and now >= dd:
@@ -1949,7 +2000,6 @@ class PjskGamesPlugin(Star):
                 if r is None:
                     return None
                 self._round_events.pop(sid, None)
-                self._active_sessions.discard(sid)
                 if not r.get("is_test"):
                     self._record_cooldown(sid)
                 self._save_runtime_state()
@@ -2138,10 +2188,12 @@ class PjskGamesPlugin(Star):
             return text
         finally:
             self._cleanup_files(board_to_clean)
+            if sid not in self._active_rounds:
+                self._active_sessions.discard(sid)
             done_pair = self._round_done_events.get(sid)
             if done_pair is not None:
                 done_ev, result_box = done_pair
-                result_box.update({"ok": True, "no_answer": no_answer})
+                result_box.update({"ok": True, "no_answer": no_answer, "last_event": event})
                 done_ev.set()
 
     async def _handle_round_input(self, ev: Any) -> bool:
@@ -2184,6 +2236,8 @@ class PjskGamesPlugin(Star):
                         await send_result_safe(ev, ev.plain_result(f"已停止自动{GAME_LABELS.get(game, '')}，这局结束后不再续局"))
                     elif r.get("reloaded_auto"):
                         await send_result_safe(ev, ev.plain_result("自动模式已停止"))
+                    else:
+                        await send_result_safe(ev, ev.plain_result("当前没有开启自动模式"))
                     return True
                 if cleaned_cmd in QUIT_ROUND_WORDS or cleaned_cmd in QUIT_COMPAT_WORDS:
                     if uid == starter_uid or is_event_super_user(ev, self.config, resolved_user_id=uid):
@@ -2205,7 +2259,7 @@ class PjskGamesPlugin(Star):
                     options = list(r.get("options") or ())
                     max_opt = len(options)
                     chosen_idx: Optional[int] = None
-                    if cleaned.isdigit():
+                    if cleaned.isascii() and cleaned.isdigit():
                         val = int(cleaned)
                         if 1 <= val <= max_opt:
                             chosen_idx = val
@@ -2414,8 +2468,12 @@ class PjskGamesPlugin(Star):
                             hit = await asyncio.to_thread(matcher.find_exact, cleaned)
                             if hit and int(hit["id"]) == int(target["id"]) and key not in winner_keys:
                                 self._remember_round_event(sid, ev)
+                                uname = self._display_sender_name(ev)
+                                r.setdefault("participants", {}).setdefault(
+                                    key, {"user_id": uid, "platform_name": plat, "name": uname}
+                                )
                                 winner_keys.append(key)
-                                r.setdefault("winners", []).append({"user_id": uid, "platform_name": plat, "name": self._display_sender_name(ev)})
+                                r.setdefault("winners", []).append({"user_id": uid, "platform_name": plat, "name": uname})
                                 self._save_runtime_state()
                         return True
 
@@ -2423,10 +2481,11 @@ class PjskGamesPlugin(Star):
                     if guess_song is None and other_matcher and other_matcher.songs:
                         other_hit = await asyncio.to_thread(other_matcher.find_exact, cleaned)
                         if other_hit is not None:
-                            await send_result_safe(
-                                ev,
-                                ev.plain_result(f"「{other_hit.get('cn') or other_hit.get('title')}」只在{SERVER_LABELS[other_srv]}题库里，换一首{SERVER_LABELS[srv]}的吧"),
-                            )
+                            if want_wrong_fb:
+                                await send_result_safe(
+                                    ev,
+                                    ev.plain_result(f"「{other_hit.get('cn') or other_hit.get('title')}」只在{SERVER_LABELS[other_srv]}题库里，换一首{SERVER_LABELS[srv]}的吧"),
+                                )
                             return True
                     if guess_song is None:
                         guess_song, _ = await asyncio.to_thread(matcher.find, cleaned, always_match=always_match)
@@ -2467,6 +2526,9 @@ class PjskGamesPlugin(Star):
                         finalize_reason = "fail"
                         self._save_runtime_state()
                     else:
+                        idle_timeout = int(r.get("idle_timeout") or 0)
+                        if idle_timeout > 0:
+                            r["deadline_ts"] = now + idle_timeout
                         self._save_runtime_state()
                         wd_data = self.html_renderer.build_wordle_data(
                             wgame.rows,
@@ -3015,7 +3077,26 @@ class PjskGamesPlugin(Star):
             yield event.plain_result("仅管理员可用")
             return
         parts = strip_command_prefix(str(getattr(event, "message_str", "") or "")).split()
-        target = parts[1].strip() if len(parts) > 1 and not parts[1].startswith("@") else uid
+        target = ""
+        if len(parts) > 1:
+            arg = parts[1].strip()
+            if arg.startswith("@"):
+                msg_obj = getattr(event, "message_obj", None)
+                chain = getattr(msg_obj, "message", None) or []
+                at_cls = getattr(Comp, "At", None) if Comp is not None else None
+                for seg in chain:
+                    if (at_cls is not None and isinstance(seg, at_cls)) or type(seg).__name__ == "At":
+                        qq = str(getattr(seg, "qq", "") or "").strip()
+                        if qq and qq != str(getattr(msg_obj, "self_id", "") or "").strip():
+                            target = qq
+                            break
+                if not target:
+                    yield event.plain_result("请直接填写要重置的玩家 QQ/openid（不要只用 @）")
+                    return
+            else:
+                target = arg
+        else:
+            target = uid
         deleted = await asyncio.to_thread(self.db.reset_daily_limit, target)
         yield event.plain_result(f"已重置 {target} 的今日次数（{deleted} 条）")
 

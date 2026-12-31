@@ -17,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 try:
     from astrbot.api import logger
@@ -66,6 +66,7 @@ QUIT_AUTO_WORDS = frozenset({"退出自动模式"})
 QUIT_COMPAT_WORDS = frozenset({"退出"})
 AUTO_STOP_ALIASES = frozenset(
     {
+        "退出自动猜歌",
         "停止自动猜歌",
         "停止自动猜卡",
         "停止自动猜卡面",
@@ -97,6 +98,8 @@ RESERVED_COMMAND_PREFIXES = (
     "wordle", "pjskwordle", "pjsk_wordle", "自动wordle", "自动pjskwordle",
     "切换国服", "切换日服", "pjsk切换", "猜歌切换", "猜卡面切换", "猜卡切换", "猜曲绘切换", "歌词猜曲切换", "wordle切换",
     "pjsk分数", "pjsk帮助", "pjsk娱乐帮助", "pjsk刷新题库", "pjsk题库状态", "pjsk重置次数", "pjsk自定义名称",
+    "猜歌分数", "猜卡面分数", "猜曲绘分数", "歌词猜曲分数", "wordle分数",
+    "猜歌排行榜", "猜卡面排行榜", "猜曲绘排行榜", "歌词猜曲排行榜", "wordle排行榜",
     "自定义名称", "刷新本地数据", "重载本地数据", "刷新数据", "更新wordle题库", "刷新wordle题库",
     "绑定qq", "验证qq", "解绑qq", "查看统计", "mode_stats", "题型统计", "群猜歌排行榜", "群wordle排行榜",
     "重置猜歌次数", "重置猜卡面次数", "重置题型统计", "同步分数",
@@ -250,6 +253,8 @@ class SessionLockRegistry:
         return lock
 
     def release_ref(self, session_id: str, lock: asyncio.Lock) -> None:
+        if self._locks.get(session_id) is not lock:
+            return
         rem = self._refs.get(session_id, 0) - 1
         if rem <= 0:
             self._refs.pop(session_id, None)
@@ -398,7 +403,7 @@ def is_at_bot_event(event: Any, *, allow_private: bool = True) -> bool:
         return True
     msg_obj = getattr(event, "message_obj", None)
     if msg_obj is None:
-        return False
+        return bool(getattr(event, "is_at_or_wake_command", False))
     self_id = str(getattr(msg_obj, "self_id", "") or "").strip()
     chain = getattr(msg_obj, "message", None) or []
     at_cls = getattr(Comp, "At", None) if Comp is not None else None
@@ -410,7 +415,9 @@ def is_at_bot_event(event: Any, *, allow_private: bool = True) -> bool:
         found_any_at = True
         qq = str(getattr(seg, "qq", "") or "").strip()
         if not self_id or self_id.lower() in OFFICIAL_PLATFORM_NAMES:
-            return True
+            if getattr(event, "is_at_or_wake_command", False):
+                return True
+            continue
         if qq == self_id or qq.casefold() == self_id.casefold():
             return True
     # 某些官机适配器只在 text 前缀或 extra 里标注被 @，保留 is_at_or_wake_command 检查
@@ -434,15 +441,16 @@ def is_unrelated_command_event(event: Any) -> bool:
     except Exception:
         pass
     raw = str(getattr(event, "message_str", "") or "").strip()
-    if raw.startswith(("/", "／")):
+    if raw.startswith(STRIP_PREFIXES):
         cleaned = strip_command_prefix(raw)
         if cleaned in ALL_EXIT_WORDS:
             return False
-        if cleaned and not cleaned.isdigit():
-            # 如果命中任意已登记指令前缀，视为指令并放行
+        if cleaned and not (cleaned.isascii() and cleaned.isdigit()):
             low = cleaned.lower()
             for pref in RESERVED_COMMAND_PREFIXES:
                 if low == pref or low.startswith(pref + " "):
+                    return True
+                if pref.endswith("切换") and low.startswith(pref):
                     return True
     return False
 
@@ -592,7 +600,7 @@ async def send_markdown_with_fallback(
     force_plain: bool = False,
 ) -> bool:
     """发送官机 Markdown 消息；无权限或失败时自动降级为纯文本，并累加被动回复计数。"""
-    plain_text = plain_fallback if plain_fallback is not None else re.sub(r"<qqbot-cmd-input[^>]*show=\"([^\"]+)\"[^>]*/>", lambda m: f"[{m.group(1)}]", markdown_text)
+    plain_text = plain_fallback if plain_fallback is not None else re.sub(r"<qqbot-cmd-input[^>]*show=\"([^\"]+)\"[^>]*/>", lambda m: f"[{unquote(m.group(1))}]", markdown_text)
     if not is_official_event(event) or force_plain:
         try:
             await event.send(event.plain_result(plain_text))

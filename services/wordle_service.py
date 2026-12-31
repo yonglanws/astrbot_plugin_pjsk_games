@@ -70,7 +70,7 @@ def similarity_ratio(query: str, cand: str, q_bg: frozenset[str], c_bg: frozense
     lq, lc = len(query), len(cand)
     max_len = max(lq, lc)
     len_ratio = min(lq, lc) / float(max_len)
-    if len_ratio < min_score - 0.15:
+    if 0.5 + 0.5 * len_ratio < min_score:
         return 0.0
     dice = _dice(q_bg, c_bg)
     # 编辑距离上界为 len_ratio；若连 0.5*dice + 0.5*len_ratio < min_score，必不达标
